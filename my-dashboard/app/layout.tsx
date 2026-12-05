@@ -12,8 +12,7 @@ const hedvig = Hedvig_Letters_Serif({ subsets: ["latin"], variable: "--font-hedv
 
 export const metadata: Metadata = {
   title: "Prism Insight Dashboard",
-  description: "AI Agent-based Korean Stock Analysis & Trading System",
-  generator: "v0.app",
+  description: "AI Agent-based Stock Analysis & Trading System",
 }
 
 export default function RootLayout({
@@ -22,7 +21,7 @@ export default function RootLayout({
   children: React.ReactNode
 }>) {
   return (
-    <html lang="ko" suppressHydrationWarning>
+    <html lang="en" suppressHydrationWarning>
       <body className={`${geist.variable} ${geistMono.variable} ${hedvig.variable} font-sans antialiased`}>
         <ThemeProvider attribute="class" defaultTheme="dark" enableSystem disableTransitionOnChange>
           <LanguageProvider>

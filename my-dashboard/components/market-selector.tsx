@@ -70,15 +70,23 @@ export function MarketSelector({ market, onMarketChange }: MarketSelectorProps) 
   )
 }
 
+export const DEFAULT_MARKET: Market = "US"
+
+// Active markets shown in the switcher. Add future markets (e.g. { id: "DE", label: "Germany" }) here.
+export const ENABLED_MARKETS: { id: Market; label: string }[] = [
+  { id: "US", label: "US" },
+]
+
 // Hook for managing market state with localStorage persistence
 export function useMarket(): [Market, (market: Market) => void] {
-  const [market, setMarketState] = useState<Market>("KR")
+  const [market, setMarketState] = useState<Market>(DEFAULT_MARKET)
 
   useEffect(() => {
-    // Load from localStorage on mount
-    const stored = localStorage.getItem("prism-market") as Market
-    if (stored === "KR" || stored === "US") {
+    const stored = localStorage.getItem("prism-market") as Market | null
+    if (stored && ENABLED_MARKETS.some((m) => m.id === stored)) {
       setMarketState(stored)
+    } else {
+      localStorage.setItem("prism-market", DEFAULT_MARKET)
     }
   }, [])
 

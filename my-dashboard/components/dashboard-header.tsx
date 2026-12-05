@@ -1,8 +1,9 @@
 "use client"
 
-import { Moon, Sun, Github, Send, Languages } from "lucide-react"
+import { Moon, Sun, Github } from "lucide-react"
 import { useTheme } from "next-themes"
 import { useLanguage } from "@/components/language-provider"
+import { DEFAULT_MARKET, ENABLED_MARKETS } from "@/components/market-selector"
 import { Button } from "@/components/ui/button"
 import {
   Tooltip,
@@ -20,9 +21,9 @@ interface DashboardHeaderProps {
   onMarketChange?: (market: Market) => void
 }
 
-export function DashboardHeader({ activeTab, onTabChange, lastUpdated, market = "KR", onMarketChange }: DashboardHeaderProps) {
+export function DashboardHeader({ activeTab, onTabChange, lastUpdated, market = DEFAULT_MARKET, onMarketChange }: DashboardHeaderProps) {
   const { theme, setTheme } = useTheme()
-  const { language, setLanguage, t } = useLanguage()
+  const { t } = useLanguage()
 
   const formatLastUpdated = () => {
     if (!lastUpdated) return t("header.realtimeUpdate")
@@ -30,7 +31,7 @@ export function DashboardHeader({ activeTab, onTabChange, lastUpdated, market = 
     try {
       const date = new Date(lastUpdated)
       if (isNaN(date.getTime())) return t("header.realtimeUpdate")
-      return date.toLocaleString(language === "ko" ? "ko-KR" : "en-US", {
+      return date.toLocaleString("en-US", {
         month: 'long',
         day: 'numeric',
         hour: '2-digit',
@@ -51,10 +52,8 @@ export function DashboardHeader({ activeTab, onTabChange, lastUpdated, market = 
     { id: "stance", label: "Stance" },
   ]
 
-  const markets: { id: Market; label: string }[] = [
-    { id: "KR", label: language === "ko" ? "한국" : "Korea" },
-    { id: "US", label: language === "ko" ? "미국" : "US" },
-  ]
+  const markets = ENABLED_MARKETS
+  const showMarketSelector = Boolean(onMarketChange && markets.length > 1)
 
   return (
     <header className="sticky top-0 z-50 w-full border-b border-border bg-background/85 backdrop-blur supports-[backdrop-filter]:bg-background/70">
@@ -85,13 +84,13 @@ export function DashboardHeader({ activeTab, onTabChange, lastUpdated, market = 
             </div>
           </div>
 
-          {/* Market Selector */}
-          {onMarketChange && (
+          {/* Market Selector (shown automatically when 2+ markets are enabled) */}
+          {showMarketSelector && (
             <div className="hidden sm:flex items-center rounded-lg border border-border p-0.5 gap-0.5">
               {markets.map((m) => (
                 <button
                   key={m.id}
-                  onClick={() => onMarketChange(m.id)}
+                  onClick={() => onMarketChange!(m.id)}
                   aria-pressed={market === m.id}
                   className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-sm transition-colors ${
                     market === m.id
@@ -100,7 +99,6 @@ export function DashboardHeader({ activeTab, onTabChange, lastUpdated, market = 
                   }`}
                 >
                   {m.label}
-                  {market === m.id && <span className="text-[10px] text-muted-foreground font-normal">S2</span>}
                 </button>
               ))}
             </div>
@@ -123,32 +121,6 @@ export function DashboardHeader({ activeTab, onTabChange, lastUpdated, market = 
               </Tooltip>
             </TooltipProvider>
 
-            <TooltipProvider>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button variant="ghost" size="icon" asChild className="h-8 w-8 text-muted-foreground hover:text-foreground">
-                    <a href="https://t.me/stock_ai_agent" target="_blank" rel="noopener noreferrer" aria-label="Telegram Channel">
-                      <Send className="h-4 w-4" />
-                    </a>
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>
-                  <p className="text-xs">{t("header.tooltip.telegram")}</p>
-                </TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-
-            <button
-              onClick={() => setLanguage(language === "ko" ? "en" : "ko")}
-              className="flex items-center gap-1 h-8 px-2 rounded-md text-xs text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
-              aria-label="Language"
-            >
-              <Languages className="h-3.5 w-3.5" />
-              <span className={language === "en" ? "text-foreground font-medium" : ""}>EN</span>
-              <span className="opacity-40">/</span>
-              <span className={language === "ko" ? "text-foreground font-medium" : ""}>한</span>
-            </button>
-
             <Button
               variant="ghost"
               size="icon"
@@ -163,13 +135,13 @@ export function DashboardHeader({ activeTab, onTabChange, lastUpdated, market = 
         </div>
 
         {/* Mobile Market Selector */}
-        {onMarketChange && (
+        {showMarketSelector && (
           <div className="sm:hidden flex items-center gap-2 pb-2">
             <div className="flex flex-1 rounded-lg border border-border p-0.5 gap-0.5">
               {markets.map((m) => (
                 <button
                   key={m.id}
-                  onClick={() => onMarketChange(m.id)}
+                  onClick={() => onMarketChange!(m.id)}
                   aria-pressed={market === m.id}
                   className={`flex-1 px-3 py-1.5 rounded-md text-sm transition-colors ${
                     market === m.id ? "bg-secondary text-foreground font-medium" : "text-muted-foreground"
