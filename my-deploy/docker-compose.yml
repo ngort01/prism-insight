@@ -1,7 +1,7 @@
 services:
   prism-dashboard:
     build:
-      context: ../my-dashboard
+      context: ./my-dashboard
       dockerfile: Dockerfile
     expose:
       - "3000"
@@ -17,7 +17,7 @@ services:
 
   prism-worker:
     build:
-      context: ..
+      context: .
       dockerfile: my-deploy/Dockerfile.worker
     environment:
       - TZ=${TZ:-America/New_York}

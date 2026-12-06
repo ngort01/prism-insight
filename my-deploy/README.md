@@ -7,7 +7,7 @@ Two-service Docker Compose stack for running the **LLM-free US PRISM worker** an
 1. Push your `main` branch to `https://github.com/ngort01/prism-insight`.
 2. In Coolify: **Projects → New Resource → Public/Private Repository** → select `ngort01/prism-insight` (`main`).
 3. **Build Pack:** `Docker Compose`
-4. **Docker Compose Location:** `/my-deploy/docker-compose.coolify.yml`
+4. **Docker Compose Location:** `/my-deploy/docker-compose.yml` (keep **Base Directory** as `/`)
 5. **Domains:** Assign a domain only to **`prism-dashboard`** (port `3000`). Leave **`prism-worker`** with no domain.
 6. **Optional Environment Variables** (defaults are already set):
    - `TZ=America/New_York`
