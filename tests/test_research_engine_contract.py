@@ -73,6 +73,50 @@ def test_sideways_from_bull_gate_20261203(monkeypatch):
     assert '"sideways_from_bull_first_buy"' in (ROOT / "cores" / "buy_gate.py").read_text(encoding="utf-8"), WHY
 
 
+def test_deceptive_bull_gates_20261206(monkeypatch):
+    """Regular first buy refused after a bull-labelled session that is narrow (KR breadth) or extended (US index return)."""
+    from cores import buy_gate
+    from prism_core import deceptive_bull, market_breadth
+    for name in ("BUY_GATE_NARROW_BULL_MARKETS", "BUY_GATE_EXTENDED_BULL_MARKETS",
+                 "BUY_GATE_NARROW_BULL_MAX_BREADTH", "BUY_GATE_EXTENDED_BULL_MIN_RETURN"):
+        monkeypatch.delenv(name, raising=False)
+    assert (buy_gate.narrow_bull_markets(), buy_gate.extended_bull_markets()) == ({"KR"}, {"US"}), WHY
+    assert (deceptive_bull.narrow_bull_max_breadth(), deceptive_bull.extended_bull_min_return()) == (0.54, 0.07), WHY
+    assert deceptive_bull.EXTENDED_BULL_SESSIONS == 120, WHY
+    assert deceptive_bull.BULL == {"strong_bull", "moderate_bull"}, WHY
+    # breadth = share of screening-universe stocks (cap >= 5000억) closing above their 200-session average
+    assert (market_breadth.MA_SESSIONS, market_breadth.MIN_SESSIONS, market_breadth.MIN_COVERAGE) == (200, 150, 0.9), WHY
+    text = (ROOT / "cores" / "buy_gate.py").read_text(encoding="utf-8")
+    assert '"narrow_bull_first_buy"' in text and '"extended_bull_first_buy"' in text, WHY
+
+
+def test_leader_first_buy_20261207(monkeypatch):
+    """KR regular first buy of a top-2 KOSPI market-cap name: first leg x2, adds unchanged, row cost cap 2 slots."""
+    from prism_core import leader_first_buy
+    for name in ("LEADER_FIRST_BUY_MARKETS", "LEADER_FIRST_BUY_TOP_N", "LEADER_FIRST_BUY_FACTOR",
+                 "LEADER_FIRST_BUY_MAX_SLOTS"):
+        monkeypatch.delenv(name, raising=False)
+    assert (leader_first_buy.SWITCH, leader_first_buy.markets()) == ("LEADER_FIRST_BUY_MARKETS", {"KR"}), WHY
+    assert (leader_first_buy.top_n(), leader_first_buy.factor(), leader_first_buy.max_slots()) == (2, 2.0, 2.0), WHY
+    assert leader_first_buy.RANK_MARKET == "KOSPI", WHY  # KOSDAQ names are never ranked
+    assert leader_first_buy.REASON == "LEADER_FIRST_BUY", WHY
+
+
+def test_us_long_bear_first_buy_20261207(monkeypatch):
+    """US regular first entry x0.5 (on top of the 12/3 half) after a session with the S&P 500 price index below
+    its 200-session average while that average is lower than 20 sessions earlier; adds follow the reduced leg."""
+    from prism_core import deceptive_bull
+    for name in ("LONG_BEAR_FIRST_BUY_HALF_MARKETS", "LONG_BEAR_FIRST_BUY_FACTOR"):
+        monkeypatch.delenv(name, raising=False)
+    assert (deceptive_bull.LONG_BEAR_SWITCH, deceptive_bull.long_bear_markets()) == (
+        "LONG_BEAR_FIRST_BUY_HALF_MARKETS", {"US"}), WHY
+    assert deceptive_bull.long_bear_factor() == 0.5, WHY
+    assert (deceptive_bull.LONG_BEAR_MA_SESSIONS, deceptive_bull.LONG_BEAR_SLOPE_SESSIONS) == (200, 20), WHY
+    assert micro_split_live.LONG_BEAR_REASON == "LONG_BEAR_FIRST_BUY", WHY
+    # ^GSPC (price index, no dividends): the same closes the extended-bull gate reads
+    assert '("^GSPC", "^IXIC", "^VIX")' in (ROOT / "prism-us/cores/data_prefetch.py").read_text(encoding="utf-8"), WHY
+
+
 def test_rules_live_since_20261121():
     """Non-bull 52-week gate and bull-regime money slots (H-1121); the engine mirrors both in ops_now.py."""
     from cores import buy_gate

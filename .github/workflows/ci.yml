@@ -55,6 +55,8 @@ jobs:
           python -m pytest prism-us/tests/test_journal_recent_loss_penalty.py -q
           python -m pytest tests/test_us_stock_universe.py tests/test_us_batched_snapshots.py tests/test_us_expanded_universe_integration.py tests/test_us_universe_priority.py -q
           python -m pytest tests/test_emerging_liquidity_lane.py -q
+          python -m pytest tests/test_orderbook_snapshot.py -q
+          python -m pytest tests/test_virtual_capacity_ledger.py -q
           python -m pytest tests/test_us_kis_market_screen.py tests/test_us_eligibility_metadata_cache.py -q
           python -m pytest tests/test_us_market_pulse_dual_index.py tests/test_market_pulse.py tests/test_regime_policy.py tests/test_pulse_pilot_reexposure.py -q
           python -m pytest tests/test_screening_quality.py tests/test_screening_quality_handoff.py tests/test_screening_quality_tracker_integration.py tests/test_buy_gate_volatility_contract.py tests/test_volatility_producer_integration.py -q
@@ -150,11 +152,20 @@ jobs:
             tests/test_parallel_trading_batch.py tests/test_trading_scenario_retry.py \
             tests/test_stock_tracking_agent_process_reports.py tests/test_kr_pending_entry.py \
             tests/test_kr_order_budget.py -q
+          # First-buy pause gates (sideways-from-bull, narrow bull KR, extended bull US) and the KR breadth job.
+          python -m pytest tests/test_deceptive_bull_gate.py tests/test_market_breadth.py \
+            tests/test_sideways_from_bull_gate.py tests/test_research_engine_contract.py -q
+          # Leader first buy (KR top KOSPI caps: first leg x2) and the micro-split paths it sizes.
+          python -m pytest tests/test_leader_first_buy.py tests/test_micro_split_live.py -q
+          # Long-bear first buy (US: S&P 500 below its falling 200-session average, first leg x0.5).
+          python -m pytest tests/test_long_bear_first_buy.py -q
           python -m pytest prism-us/tests/test_us_buy_runtime_safety.py \
             prism-us/tests/test_us_parallel_trading_analysis.py \
             prism-us/tests/test_us_stock_tracking_agent_process_reports.py \
             prism-us/tests/test_trading_agents_prompt_rules.py \
             prism-us/tests/test_us_order_budget.py -q
+          python -m pytest prism-us/tests/test_us_extended_bull_gate.py \
+            prism-us/tests/test_us_sideways_from_bull_labels.py -q
 
       - name: Evidence linkage and ambiguous notification safety
         env:
@@ -209,6 +220,8 @@ jobs:
             tests/test_btc_scenario_export.py tests/test_btc_scenario_export_shapes.py \
             tests/test_btc_review_event_export.py tests/test_btc_review_references.py tests/test_btc_financial_references.py tests/test_btc_audit_references.py tests/test_btc_offsite_archive.py tests/test_btc_archive_budget.py \
             tests/test_btc_shipper_integration.py tests/test_sqlite_snapshot.py tests/test_btc_review_retention.py -q
+          # Post-close broker fill confirmation (buys, adds, sells): fake broker rows only.
+          python -m pytest tests/test_fill_reconciliation.py tests/test_exit_fill_reconciliation.py -q
           PYTHONPATH=prism-btc:. python -m pytest tests/test_btc_review_retention_runtime.py -q
 
   dashboard:

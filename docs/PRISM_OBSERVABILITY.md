@@ -86,6 +86,94 @@ loop watched that frozen price for two sessions) compares each configured accoun
   snapshot: `runtime/holdings_reconcile_state.json`. Rollback: `HOLDINGS_RECONCILE_ENABLED=false` or
   remove the cron lines. Tests: `tests/test_holdings_reconcile.py`.
 
+## Order book snapshots (not scheduled)
+
+`tools/record_orderbook_snapshot.py --market kr|us` saves the resting quote sizes around the price, as
+input for estimating how far a large order would move it. It only reads quotes and writes a file: no
+decision, order, channel message or feature flag is involved. Tests: `tests/test_orderbook_snapshot.py`.
+
+- **Targets**: tickers in `stock_holdings` / `us_stock_holdings` (SQLite opened `mode=ro`) plus the day's
+  trigger-batch candidates (`trigger_results_<mode>_<date>.json`, US under `prism-us/`), holdings first,
+  capped by `--max-tickers` (default 40). Without a candidate file only holdings are recorded.
+  `--dry-run` prints the targets and calls nothing.
+- **Source**: one KIS quotation call per ticker through the existing read-only client
+  (`cores.market_data.kis_source.KisSource`, saved token, 0.5 s between calls). KR `FHKST01010200`
+  (KRX book, market code `J`); US `HHDFS76200100`, tried on the cached exchange first, then the other two.
+  Both returned 10 levels per side when checked on 2026-12-06.
+- **Output**: `logs/orderbook/<market>_<YYYYMMDD>.jsonl` (the market's own session date), one `snapshot`
+  line per ticker — `fetched_at` (KST), `reason` (`holding`, `candidate`, `holding+candidate`),
+  `ask_prices` / `ask_sizes` / `bid_prices` / `bid_sizes` (level 1 first), `depth_levels`, totals, `price`,
+  the quote's own time, `error` — and one `run_summary` line with target, ok and failed counts (also
+  printed). A failed ticker keeps its line with `error` set and the rest continue.
+- **Unknown stays null**: blank KIS fields are `null`, never 0. `volume` and `trade_value` are `null`
+  because these two calls do not return them. `delayed` is `null` for both markets: whether the US feed
+  (`feed_symbol`, e.g. `DNAS…`) lags or covers every venue is not verified; compare `quote_date` /
+  `quote_time` with `fetched_at` in a live session before trusting US sizes.
+- Outside the regular session (`prism_core.time_windows`, `prism_core.add_plan.is_session`) it exits without output.
+- **Size**: about 0.75 KB per line; 40 tickers every 10 minutes is roughly 1.2 MB per market per session
+  (about 50 MB a month for both). Nothing prunes these files yet.
+- **Suggested cron (KST), not registered** — the deployer adds it only after the user decides, on the
+  server that already runs the KIS jobs, at minutes that do not coincide with the trading loops (the KIS
+  per-second quota is shared per app key):
+  `3-59/10 9-15 * * 1-5 … tools/record_orderbook_snapshot.py --market kr` and
+  `3-59/10 22-23 * * 1-5` + `3-59/10 0-6 * * 2-6 … --market us` (the tool drops runs outside the session).
+
+## Virtual capacity ledger (simulated, not scheduled)
+
+`tools/virtual_capacity_ledger.py --market kr|us` answers one question: if the same real trade decisions
+had been made in a far larger book, how many sessions would each order have needed and at what price.
+**Every number it writes is simulated.** They are hypothetical fills computed from daily bars and an
+assumed impact model: not broker fills, not realised profit. Do not add them to, average them with or
+chain them after real results; real-ledger figures appear next to them only for comparison, in fields
+named `real_*`. It reads trade rows and daily bars and writes two files: no decision, order, channel
+message or feature flag is involved, and the trading path is unchanged.
+Tests: `tests/test_virtual_capacity_ledger.py`.
+
+- **Inputs**: `trading_history` / `us_trading_history` rows sold on or after `--since` (default 60 days
+  ago) plus every row in `stock_holdings` / `us_stock_holdings`, SQLite opened `mode=ro`. Buy legs come
+  from the row's `scenario.micro_split.legs` (slot fraction, price and time of the first buy and each add);
+  a row without that block is one buy of `prism_core.slot_weight.slot_fraction` of a slot at `buy_price`.
+  Each row is one trade, so a pyramid row sold on its own is its own line. When several accounts hold the
+  same decisions, only the account with the most rows is used; account keys are never written.
+  `real_ledger_profit_rate_pct` is the strategy ledger's `profit_rate`, not a broker-confirmed result.
+- **Daily bars**: `cores.market_data.get_market_ohlcv_by_date(adjusted=False)` (KR) and
+  `prism_core.us_market_data.daily_history` (US), from 45 days before the first buy, completed sessions
+  only (`prism_core.runner_hold.completed_bars`). Traded value is close x volume. Roughly 2-3 KIS calls
+  per KR ticker and 4-6 per US ticker, one ticker every 0.5 s.
+- **Sizing**: virtual book sizes default to KRW 10 billion / 100 billion / 1 trillion and USD 100 million /
+  1 billion / 3 billion (`--aum`). One slot is the book / 10; each leg orders `slot x its real slot fraction`.
+- **Fills**: a session fills at most `--participation` (default 10%; `--stress-participation` 5% is
+  computed alongside) of that session's traded value, shared by all rows of the ticker. An unfilled buy
+  carries to later sessions until the session before the real sale, then is dropped. A sale starts on the
+  real sell session and may take 20 sessions; what is left on the 20th is sold there regardless of the cap.
+- **Price**: `base x (1 +/- Y x sigma20 x sqrt(fill / traded value))`, plus for buys and minus for sells.
+  `base` is the real ledger price on the first session and that session's close afterwards; `sigma20` is
+  the standard deviation of the 20 daily returns before the session; `Y` is recorded as both 1.0 and 0.5.
+  No fee or tax is applied. A book as small as the real one therefore reproduces the real-ledger return.
+- **Output** (`--out-dir`, default `logs/virtual_capacity/`; a rerun on the same KST date overwrites):
+  `ledger_<market>_<YYYYMMDD>.jsonl`, one line per trade and book size with `simulated: true`, the
+  `real_*` dates, prices and legs, `sim_order_value`, `sim_order_to_median_value20` (order / median traded
+  value of the 20 sessions before the buy), and `base` / `stress` blocks: `fill_ratio`, `buy_fills` per
+  session, `buy_sessions`, and per `Y` the average buy and sell price, `sell_fills`, `sell_sessions`, `pnl_pct`.
+  `summary_<market>_<YYYYMMDD>.json` (also printed, every line prefixed `[SIMULATED]`) gives per book size:
+  status counts, value-weighted fill ratio, share of sales that took 2+ sessions, and win rate with count /
+  average win / average loss / payoff ratio, simulated per `Y` beside the real ledger for the same trades.
+- **Status**: `DONE`, `HOLDING` (buy fills only), `SELL_IN_PROGRESS` (bars end before the sale does: return
+  unknown), `NO_FILL`, `MISSING_BARS` (no completed bar for a buy or sell session, fewer than 21 bars before
+  it, or the provider failed), `MISSING_TRADE` (unreadable row). Unknown stays `null`, never 0.
+- **Order book reference**: when `logs/orderbook/<market>_<YYYYMMDD>.jsonl` holds a snapshot of the ticker
+  on the first buy session, `sim_order_to_ask10_value` is the order / resting ask value of the recorded
+  levels at the last snapshot before the buy (else the day's first); otherwise `null`. It changes no fill.
+- **Limits**: daily bars only, so the time of day, intraday liquidity, price limits, halts and queue
+  position are not modelled, and the whole day's traded value stands in for what was available after the
+  decision. The impact coefficient and the participation cap are assumptions, not measurements. The
+  per-trade return covers only the part that filled, so read it with the fill ratio. US bars are
+  split-adjusted: a split after the buy makes that trade wrong. Not validated on production data yet.
+- **Suggested cron (KST), not registered** — the deployer adds it only after the user decides, after each
+  close plus the 30-minute completed-bar buffer and away from the trading loops' minutes:
+  `10 16 * * 1-5 … tools/virtual_capacity_ledger.py --market kr` and `40 6 * * 2-6 … --market us`.
+  `--dry-run` lists the target trades without fetching bars or writing files.
+
 ## Deployment topology
 
 - `db-server`: PRISM pipeline, JSONL spool, shipper, SSH local-forward tunnel.
@@ -128,6 +216,7 @@ ClickHouse process (mode `0644`).
 - `entry.executed`
 - `entry.fill_reconciled` (US CAPTURE: 제출과 실제 체결을 구분하는 주문 provenance)
 - `exit.executed`
+- `exit.fill_reconciled` (post-close broker confirmation of each sell; see "Broker sell-fill confirmation")
 - `pyramid.gate_evaluated`, `pyramid.row_opened`, `entry.slot_blocked` (KR) — #288 pyramid
   rows, see "Pyramid rows" under Trace linkage
 - `holding.evaluated` (every KR/US hold-or-sell review after the runner guard; shares the
@@ -193,7 +282,7 @@ One `trace_id` reads a decision end to end. Read it with `tools/clickstack_query
   `runtime/candidate_ledger.sqlite` rows (market, trade date, session, ticker parsed from
   the report name) onto the same trace, timestamped at the screening run.
 - **Position lifecycle**: `candidate.evaluated` → `entry.executed` → `entry.fill_reconciled`
-  → every `holding.evaluated` → `exit.executed`.
+  → every `holding.evaluated` → `exit.executed` → `exit.fill_reconciled`.
 - **Re-entry campaign**: every `reentry_v3.*` watch event (trigger, recheck, live
   entry/skip, exit, campaign end) uses the trace of the stopped-out or skipped original
   decision, falling back to a watch-scoped trace when it is unknown. A live re-entry buy
@@ -278,6 +367,39 @@ One `trace_id` reads a decision end to end. Read it with `tools/clickstack_query
   no per-execution time, so `confirmed_fill_at` stays null.
   `runtime/fill_reconciliation_state.json` prevents a final status from being emitted
   twice. Suggested cron (KST): `10 16 * * 1-5 … --market KR`, `10 7 * * 2-6 … --market US`.
+- **Broker sell-fill confirmation (2026-12-06)**: the same run then makes a second,
+  separate pass for SELL rows in `order_intents` (every sell path sends through it: batch
+  AI sells, hard stop, trend exit, queued US orders) and appends one `exit.fill_reconciled`
+  per sold position on that position's trade trace. The decision id comes from
+  `positions.entry_intent_id`, as for adds. It is observation only: inquiry TRs, no write to
+  the trading database, and a failure in this pass leaves the buy result untouched.
+  - Fields: `fill_status`, `reason_code`, `match_basis`, `ordered_qty`, `filled_qty`,
+    `remaining_qty`, `avg_fill_price`, `filled_amount`, `order_date`/`order_time` (broker
+    order time), `exit_kind` and `decision_sell_price` (what `exit.executed` booked, read
+    from `positions`), `fill_vs_decision_pct` (below 0 = sold lower than booked),
+    `intent_source` (`kr_batch`, `us_batch`, `hardstop`, `trend_exit` …), `order_style`
+    (`market` / `smart` / `reserved`), `submitted_limit_price` (the limit on our order
+    record; a regular-session KR `smart` sell still goes out as a market order),
+    `broker_order_price` (the broker's order price, 0 = market or market-on-open),
+    `fill_vs_limit_pct`, `positions_in_order` (a US full exit sells several rows in one
+    order: each row gets an event with the order's totals) and the same `fill_provenance`.
+  - `fill_status`: CONFIRMED / PARTIAL / NOT_FILLED / MISSING as for buys, plus REJECTED
+    when the order record says the broker never accepted the sell (`ORDER_NOT_ACCEPTED`;
+    no quantity or price). MISSING reasons specific to sells: `LOCAL_QUEUE_NOT_SUBMITTED`
+    (a US sell still waiting for the 10:05 KST pending batch) and
+    `LOCAL_FLAT_NO_BROKER_ORDER` (the broker account was already flat, so no order was sent).
+  - Next-session fills: each run looks back 5 calendar days, so a reserved sell that fills
+    at the next open (also after a weekend or holiday) moves from MISSING to its final
+    status on a later run. A queued US sell is followed to the pending batch's own order.
+    When the executed order number differs from the one we stored, the match falls back to
+    the only unclaimed sell of that symbol and quantity on or after the order day
+    (`match_basis=symbol_side_qty_unique`; a same-day KR order must also be within 15
+    minutes). Two candidates stay MISSING.
+  - Limits: no per-execution time (`confirmed_fill_at` null) and one average price per
+    order, not per partial fill. A sell still MISSING after the lookback stays MISSING.
+    Without a `positions` row or its entry link the event keeps the position-id trace and
+    `decision_sell_price`/`exit_kind` are null. Sells outside `order_intents` (the inverse
+    ETF lane's own ledger, manual orders) get no event.
 - **BTC**: `btc.scenario.*` share `sha256("scenario:<id>")`. A `decision_input` joins the
   scenario trace when its run touched exactly one scenario (`scenario_inferred=true`).
 - **BTC replay observations**: new `btc.research.source` account events may include

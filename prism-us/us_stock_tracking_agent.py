@@ -2872,6 +2872,61 @@ Use yahoo_finance and sqlite tools to check latest data, then decide whether to 
                 raise ValueError(f"broker quote gate: {gate.get('reason', 'blocked')}")
         return validate
 
+    def _regime_labels_before(self):
+        """US regime labels of the completed sessions, fetched once per process for the first-buy gates."""
+        labels = getattr(self, "_regime_labels_cache", None)
+        if labels is None:
+            from cores.data_prefetch import us_regime_labels_before
+            labels = self._regime_labels_cache = us_regime_labels_before()
+        return labels
+
+    def _extended_bull_state(self, gate_module) -> Dict[str, Any]:
+        """Previous US session a bull label with the S&P 500 already far up (buy gate), once per process; None = unknown."""
+        if getattr(self, "_no_order_effects", None) is not None:
+            return {}   # the isolated runtime registers no label history
+        cached = getattr(self, "_extended_bull_cache", None)
+        if cached is not None:
+            return cached
+        state = {"extended_bull": None, "index_return_120d": None}
+        try:
+            if "US" in gate_module.extended_bull_markets():
+                from prism_core.deceptive_bull import (
+                    EXTENDED_BULL_SESSIONS, extended_bull, extended_bull_min_return, index_return,
+                )
+                labels = self._regime_labels_before()
+                closes = getattr(labels, "index_closes", None)
+                state = {"extended_bull": extended_bull(labels[-1] if labels else None, closes,
+                                                        EXTENDED_BULL_SESSIONS, extended_bull_min_return()),
+                         "index_return_120d": index_return(closes)}
+        except Exception as exc:  # noqa: BLE001 - unknown stays unknown and does not block
+            logger.warning("[BUY_GATE][US] extended-bull inputs unavailable: %s", type(exc).__name__)
+        logger.info("[BUY_GATE][US] extended_bull=%s index_return_120d=%s",
+                    state["extended_bull"], state["index_return_120d"])
+        self._extended_bull_cache = state
+        return state
+
+    def _long_bear_first_buy_input(self) -> Optional[Dict[str, Any]]:
+        """Index reading for prism_core.micro_split_live.long_bear_first_size, once per process: the S&P 500 of the
+        previous US session below its falling 200-session average. None when the switch or micro-split LIVE is off
+        for US; unknown inputs stay None inside the reading, so the buy keeps its usual size."""
+        from prism_core import deceptive_bull, micro_split_live
+        if "US" not in deceptive_bull.long_bear_markets() or not micro_split_live.live_enabled("US"):
+            return None
+        cached = getattr(self, "_long_bear_cache", None)
+        if cached is not None:
+            return cached
+        state = {"long_bear": None, "index_vs_ma200": None, "ma200_change_20": None}
+        try:
+            closes = getattr(self._regime_labels_before(), "index_closes", None)
+            gap, slope = deceptive_bull.long_bear_measures(closes)
+            state = {"long_bear": deceptive_bull.long_bear(closes), "index_vs_ma200": gap, "ma200_change_20": slope}
+        except Exception as exc:  # noqa: BLE001 - unknown stays unknown and never resizes the buy
+            logger.warning("[LONG_BEAR_FIRST_BUY][US] index closes unavailable: %s", type(exc).__name__)
+        logger.info("[LONG_BEAR_FIRST_BUY][US] long_bear=%s index_vs_ma200=%s ma200_change_20=%s",
+                    state["long_bear"], state["index_vs_ma200"], state["ma200_change_20"])
+        self._long_bear_cache = state
+        return state
+
     def _sideways_from_bull_flag(self, gate_module) -> Optional[bool]:
         """Previous US session sideways right after a bull run (buy gate), once per process; None = unknown."""
         if getattr(self, "_no_order_effects", None) is not None:
@@ -2882,9 +2937,8 @@ Use yahoo_finance and sqlite tools to check latest data, then decide whether to 
         flag, labels = None, []
         try:
             if "US" in gate_module.sideways_from_bull_markets():
-                from cores.data_prefetch import us_regime_labels_before
                 from prism_core.sideways_from_bull import sideways_from_bull
-                labels = us_regime_labels_before()
+                labels = self._regime_labels_before()
                 flag = sideways_from_bull(labels)
         except Exception as exc:  # noqa: BLE001 - unknown stays unknown and does not block
             logger.warning("[BUY_GATE][US] sideways-from-bull labels unavailable: %s", type(exc).__name__)
@@ -2956,6 +3010,7 @@ Use yahoo_finance and sqlite tools to check latest data, then decide whether to 
                 t1_exempt=_reentry_rule_approved(scenario),
                 market="US",
                 sideways_from_bull=self._sideways_from_bull_flag(_gate),
+                **self._extended_bull_state(_gate),
             )
             if result.get("score_policy"):
                 logger.info("[ENTRY_SCORE_POLICY][US] regime=%s pulse=%s policy=%s", computed_regime, pulse, result["score_policy"])
@@ -4736,6 +4791,8 @@ Use yahoo_finance and sqlite tools to check latest data, then decide whether to 
                         "gate_reason": _buy_gate.get("reason"),
                         "gate_findings": _buy_gate.get("findings") or [],
                         "sideways_from_bull": _buy_gate.get("sideways_from_bull"),
+                        "extended_bull": _buy_gate.get("extended_bull"),
+                        "index_return_120d": _buy_gate.get("index_return_120d"),
                         "cooldown_blocked": bool(_cd_block),
                         "sector_diverse": bool(sector_diverse),
                         "rebound_pilot": bool(rebound_pilot),
@@ -4963,7 +5020,10 @@ Use yahoo_finance and sqlite tools to check latest data, then decide whether to 
                 decision_ref=scenario.get("_decision_id") or source_decision_id,
                 account=account, logger=logger,
                 trigger_type=None if (require_micro_plan or pyramid_row) else trigger_type,
-                pyramid_row=pyramid_ledger.lineage(self, "US", ticker) if pyramid_row else None)
+                pyramid_row=pyramid_ledger.lineage(self, "US", ticker) if pyramid_row else None,
+                # Regular first buys only, like the conviction tilt (a first index fetch runs off the event loop).
+                long_bear=None if (require_micro_plan or pyramid_row) else await asyncio.to_thread(
+                    self._long_bear_first_buy_input))
             if pyramid_row:
                 if micro_plan is None:  # never a full-slot pyramid row
                     _pyramid_gate(False, "PYRAMID_ROW_NO_MICRO_PLAN")

@@ -2975,6 +2975,37 @@ class StockTrackingAgent:
             self._buy_floor_regime_cache = _c
         return _c
 
+    def _regime_labels_before(self):
+        """KR regime labels of the completed sessions, fetched once per process for the first-buy gates."""
+        labels = getattr(self, "_regime_labels_cache", None)
+        if labels is None:
+            from cores.data_prefetch import kr_regime_labels_before
+            labels = self._regime_labels_cache = kr_regime_labels_before()
+        return labels
+
+    def _narrow_bull_state(self) -> Dict[str, Any]:
+        """Previous KR session a bull label with low market breadth (buy gate), once per process; None = unknown."""
+        if getattr(self, "_no_order_effects", None) is not None:
+            return {}   # the isolated runtime registers no label history
+        cached = getattr(self, "_narrow_bull_cache", None)
+        if cached is not None:
+            return cached
+        state = {"narrow_bull": None, "market_breadth": None}
+        try:
+            from cores.buy_gate import narrow_bull_markets
+            if "KR" in narrow_bull_markets():
+                from prism_core.deceptive_bull import narrow_bull, narrow_bull_max_breadth
+                from prism_core.market_breadth import breadth_on
+                labels = self._regime_labels_before()
+                breadth = breadth_on(getattr(labels, "last_session", None))
+                state = {"narrow_bull": narrow_bull(labels[-1] if labels else None, breadth, narrow_bull_max_breadth()),
+                         "market_breadth": breadth}
+        except Exception as exc:  # noqa: BLE001 - unknown stays unknown and does not block
+            logger.warning("[BUY_GATE][KR] narrow-bull inputs unavailable: %s", type(exc).__name__)
+        logger.info("[BUY_GATE][KR] narrow_bull=%s market_breadth=%s", state["narrow_bull"], state["market_breadth"])
+        self._narrow_bull_cache = state
+        return state
+
     def _sideways_from_bull_flag(self) -> Optional[bool]:
         """Previous KR session sideways right after a bull run (buy gate), once per process; None = unknown."""
         if getattr(self, "_no_order_effects", None) is not None:
@@ -2986,15 +3017,35 @@ class StockTrackingAgent:
         try:
             from cores.buy_gate import sideways_from_bull_markets
             if "KR" in sideways_from_bull_markets():
-                from cores.data_prefetch import kr_regime_labels_before
                 from prism_core.sideways_from_bull import sideways_from_bull
-                labels = kr_regime_labels_before()
+                labels = self._regime_labels_before()
                 flag = sideways_from_bull(labels)
         except Exception as exc:  # noqa: BLE001 - unknown stays unknown and does not block
             logger.warning("[BUY_GATE][KR] sideways-from-bull labels unavailable: %s", type(exc).__name__)
         logger.info("[BUY_GATE][KR] sideways_from_bull=%s labels=%s", flag, labels[-6:])
         self._sideways_from_bull_cache = flag
         return flag
+
+    def _leader_first_buy_input(self, ticker: str) -> Optional[tuple]:
+        """(leader, rank) of prism_core.leader_first_buy for a KR regular first buy, from the KIS master's
+        previous-session caps (one fetch per process); None when the switch or micro-split LIVE is off for KR.
+        An unreadable master is (None, None): unknown, so the buy keeps its usual size."""
+        from prism_core import leader_first_buy, micro_split_live
+        if "KR" not in leader_first_buy.markets() or not micro_split_live.live_enabled("KR"):
+            return None
+        if not hasattr(self, "_leader_master_cache"):
+            try:
+                from cores.kis_market_snapshot import fetch_kis_master_data
+                self._leader_master_cache = fetch_kis_master_data(timeout=10)
+            except Exception as exc:  # noqa: BLE001 - unknown stays unknown and never resizes the buy
+                logger.warning("[LEADER_FIRST_BUY][KR] KIS master unavailable: %s", type(exc).__name__)
+                self._leader_master_cache = None
+        master = self._leader_master_cache
+        if master is None:
+            return None, None
+        state = leader_first_buy.leader_rank(ticker, master.cap_df["시가총액"], master.markets, leader_first_buy.top_n())
+        logger.info("[LEADER_FIRST_BUY][KR] %s leader=%s rank=%s", ticker, *state)
+        return state
 
     @staticmethod
     def _pilot_broker_budget_block(scenario, amount, price):
@@ -3063,6 +3114,7 @@ class StockTrackingAgent:
                 t1_exempt=_reentry_rule_approved(scenario),
                 market="KR",
                 sideways_from_bull=self._sideways_from_bull_flag(),
+                **self._narrow_bull_state(),
             )
             if result.get("score_policy"):
                 logger.info("[ENTRY_SCORE_POLICY][KR] regime=%s pulse=%s policy=%s", computed_regime, pulse, result["score_policy"])
@@ -4639,6 +4691,8 @@ class StockTrackingAgent:
                         "gate_reason": _buy_gate.get("reason"),
                         "gate_findings": _buy_gate.get("findings") or [],
                         "sideways_from_bull": _buy_gate.get("sideways_from_bull"),
+                        "narrow_bull": _buy_gate.get("narrow_bull"),
+                        "market_breadth": _buy_gate.get("market_breadth"),
                         "cooldown_blocked": bool(_cd_block),
                         "regime_floor_blocked": bool(_regime_floor_block),
                         "slots_used": current_slots,
