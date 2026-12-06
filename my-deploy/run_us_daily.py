@@ -106,15 +106,13 @@ def ensure_database_initialized() -> None:
     logger.info("Ensuring SQLite schemas exist at %s", DB_PATH)
 
     root_schema = _load_schema_module("prism_root_db_schema", PROJECT_ROOT / "tracking" / "db_schema.py")
-    if hasattr(root_schema, "initialize_database"):
-        root_schema.initialize_database(str(DB_PATH))
-
-    us_schema = _load_schema_module("prism_us_db_schema", PROJECT_ROOT / "prism-us" / "tracking" / "db_schema.py")
-    if hasattr(us_schema, "initialize_us_database"):
-        us_schema.initialize_us_database(str(DB_PATH))
-
-    # Ensure market_condition exists (referenced by some dashboard utilities)
     with sqlite3.connect(str(DB_PATH)) as conn:
+        cur = conn.cursor()
+        if hasattr(root_schema, "create_all_tables"):
+            root_schema.create_all_tables(cur, conn)
+        if hasattr(root_schema, "create_indexes"):
+            root_schema.create_indexes(cur, conn)
+        # Ensure market_condition exists (referenced by some dashboard utilities)
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS market_condition (
@@ -130,6 +128,10 @@ def ensure_database_initialized() -> None:
             """
         )
         conn.commit()
+
+    us_schema = _load_schema_module("prism_us_db_schema", PROJECT_ROOT / "prism-us" / "tracking" / "db_schema.py")
+    if hasattr(us_schema, "initialize_us_database"):
+        us_schema.initialize_us_database(str(DB_PATH))
 
 
 def _fetch_latest_prices(tickers: list[str]) -> dict[str, dict[str, float]]:
