@@ -1,0 +1,19 @@
+# Lean LLM-free dependencies for PRISM US technical scans, tracking, and dashboard JSON export.
+python-dotenv>=1.2.4,<2.0
+pandas>=2.3.3,<3.0
+numpy>=2.2.3,<3.0
+yfinance>=1.8.0,<2.0
+curl_cffi>=0.17.0,<1.0
+pandas-market-calendars>=5.7.0,<6.0
+pytz>=2026.6
+lxml>=6.2.1,<7.0
+requests>=2.34.2,<3.0
+PyYAML>=6.0.4,<7.0
+holidays>=0.110,<1.0
+scipy>=1.18.1,<2.0
+tabulate>=0.10.0,<1.0
+pydantic>=2.14.4,<3.0
+tenacity>=9.2.1,<10.0
+pycryptodome>=4.7.0,<5.0
+cryptography>=51.0.1,<52.0
+six>=1.17.0,<2.0

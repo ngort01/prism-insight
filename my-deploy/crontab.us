@@ -1,0 +1,19 @@
+# =============================================================================
+# PRISM-INSIGHT US Technical Worker Schedule (supercronic)
+# Container TZ=America/New_York automatically handles EST/EDT transitions.
+# =============================================================================
+
+# 10:15 ET (Mon-Fri): Morning US trigger scan + price refresh + paper auto-exits + export
+15 10 * * 1-5 python3 /app/my-deploy/run_us_daily.py --mode morning
+
+# 13:00 ET (Mon-Fri): Midday price refresh + paper auto-exits + export
+0 13 * * 1-5 python3 /app/my-deploy/run_us_daily.py --mode exits
+
+# 16:30 ET (Mon-Fri): Post-close US trigger scan + tracker ingestion + auto-exits + export
+30 16 * * 1-5 python3 /app/my-deploy/run_us_daily.py --mode afternoon
+
+# 17:30 ET (Mon-Fri): Finalized closing-print 7D/14D/30D tracker update + dashboard export
+30 17 * * 1-5 python3 /app/my-deploy/run_us_daily.py --mode tracker
+
+# 03:00 ET (Sunday): Safe online SQLite backup (keeps last 14 backups)
+0 3 * * 0 python3 /app/my-deploy/run_us_daily.py --mode backup

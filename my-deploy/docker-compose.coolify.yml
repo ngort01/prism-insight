@@ -1,0 +1,33 @@
+services:
+  prism-dashboard:
+    build:
+      context: ../my-dashboard
+      dockerfile: Dockerfile
+    expose:
+      - "3000"
+    environment:
+      - NODE_ENV=production
+      - DASHBOARD_DATA_DIR=/data/dashboard
+    volumes:
+      - prism-data:/data:ro
+    depends_on:
+      prism-worker:
+        condition: service_started
+    restart: unless-stopped
+
+  prism-worker:
+    build:
+      context: ..
+      dockerfile: my-deploy/Dockerfile.worker
+    environment:
+      - TZ=${TZ:-America/New_York}
+      - PRISM_US_MARKET_DATA_SOURCES=${PRISM_US_MARKET_DATA_SOURCES:-yfinance}
+      - US_SCREENING_UNIVERSE=${US_SCREENING_UNIVERSE:-major_indices}
+      - AUTO_CLOSE_PAPER_POSITIONS=${AUTO_CLOSE_PAPER_POSITIONS:-true}
+      - DASHBOARD_DATA_DIR=/data/dashboard
+    volumes:
+      - prism-data:/data
+    restart: unless-stopped
+
+volumes:
+  prism-data:

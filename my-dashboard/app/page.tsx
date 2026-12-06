@@ -20,12 +20,12 @@ import type { DashboardData, Holding, Market, ObservabilityInsightsSnapshot } fr
 type TabType = "dashboard" | "ai-decisions" | "trading" | "watchlist" | "insights" | "stance"
 const VALID_TABS: TabType[] = ["dashboard", "ai-decisions", "trading", "watchlist", "insights", "stance"]
 
-// Get data file path based on market and language
+// Get live data API path based on market and language
 function getDataFilePath(market: Market, language: string): string {
   if (market === "US") {
-    return language === "en" ? "/us_dashboard_data_en.json" : "/us_dashboard_data.json"
+    return language === "en" ? "/api/data/us_dashboard_data_en.json" : "/api/data/us_dashboard_data.json"
   } else {
-    return language === "en" ? "/dashboard_data_en.json" : "/dashboard_data.json"
+    return language === "en" ? "/api/data/dashboard_data_en.json" : "/api/data/dashboard_data.json"
   }
 }
 
@@ -79,7 +79,7 @@ function DashboardContent() {
       try {
         setDataError(null)
         const dataFile = getDataFilePath(market, language)
-        const response = await fetch(dataFile)
+        const response = await fetch(dataFile, { cache: "no-store" })
 
         if (!response.ok) {
           // US data file might not exist yet
@@ -97,7 +97,7 @@ function DashboardContent() {
         const jsonData = await response.json()
         setData(jsonData)
         try {
-          const observabilityResponse = await fetch("/observability_insights.json", {
+          const observabilityResponse = await fetch("/api/data/observability_insights.json", {
             cache: "no-store",
           })
           if (observabilityResponse.ok) {

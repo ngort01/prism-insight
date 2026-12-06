@@ -1,0 +1,49 @@
+# syntax=docker/dockerfile:1
+
+FROM python:3.13-slim
+
+ARG TARGETARCH=amd64
+ARG SUPERCRONIC_VERSION=v0.2.52
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONUTF8=1 \
+    PIP_NO_CACHE_DIR=1 \
+    TZ=America/New_York \
+    PRISM_DATA_ROOT=/data \
+    PRISM_DB_PATH=/data/stock_tracking_db.sqlite \
+    PRISM_US_TRIGGER_OUTPUT=/data/trigger_results_us.json \
+    DASHBOARD_DATA_DIR=/data/dashboard \
+    PRISM_BACKUP_DIR=/data/backups \
+    PRISM_US_MARKET_DATA_SOURCES=yfinance \
+    US_SCREENING_UNIVERSE=major_indices \
+    AUTO_CLOSE_PAPER_POSITIONS=true
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      curl \
+      tzdata \
+      sqlite3 \
+  && rm -rf /var/lib/apt/lists/* \
+  && curl -fsSL "https://github.com/aptible/supercronic/releases/download/${SUPERCRONIC_VERSION}/supercronic-linux-${TARGETARCH}" \
+      -o /usr/local/bin/supercronic \
+  && chmod +x /usr/local/bin/supercronic
+
+COPY my-deploy/requirements-worker.txt /app/my-deploy/requirements-worker.txt
+RUN pip install --upgrade pip \
+  && pip install -r /app/my-deploy/requirements-worker.txt
+
+COPY . /app
+
+# Provide placeholder KIS config so upstream kis_auth imports cleanly in yfinance-only mode
+RUN if [ ! -f /app/trading/config/kis_devlp.yaml ]; then \
+      cp /app/trading/config/kis_devlp.yaml.example /app/trading/config/kis_devlp.yaml; \
+    fi \
+  && sed -i 's/\r$//' /app/my-deploy/entrypoint-worker.sh /app/my-deploy/crontab.us \
+  && chmod +x /app/my-deploy/entrypoint-worker.sh
+
+HEALTHCHECK --interval=60s --timeout=10s --start-period=60s --retries=3 \
+  CMD test -f /data/stock_tracking_db.sqlite && test -f /data/dashboard/us_dashboard_data_en.json
+
+ENTRYPOINT ["/app/my-deploy/entrypoint-worker.sh"]
