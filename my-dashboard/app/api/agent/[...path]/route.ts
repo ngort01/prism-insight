@@ -11,6 +11,7 @@ const ALLOWED_ROUTES = new Map<string, ReadonlySet<string>>([
   ["context", new Set(["GET"])],
   ["decisions", new Set(["POST"])],
   ["export", new Set(["POST"])],
+  ["watchlist/prune", new Set(["POST"])],
 ])
 
 function jsonError(error: string, status: number) {

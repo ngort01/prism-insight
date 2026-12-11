@@ -119,6 +119,7 @@ def main() -> int:
     post.add_argument("--no-export", action="store_true", help="Skip immediate dashboard JSON re-export")
 
     sub.add_parser("export", help="Trigger immediate dashboard JSON re-export on remote worker")
+    sub.add_parser("prune-watchlist", help="Remove rejected (no_entry/skip) rows from remote us_watchlist_history")
 
     args = parser.parse_args()
 
@@ -161,6 +162,11 @@ def main() -> int:
 
     if args.command == "export":
         res = _request("POST", "export")
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.command == "prune-watchlist":
+        res = _request("POST", "watchlist/prune")
         print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0
 

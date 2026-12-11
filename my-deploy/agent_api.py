@@ -539,45 +539,104 @@ def _apply_single_decision(
             result["tracker_id"] = cur.lastrowid
             result["tracker_status"] = "inserted"
 
-        # Record full rationale in us_watchlist_history for auditability & dashboard display
-        cur = conn.execute(
-            """
-            INSERT INTO us_watchlist_history (
-                ticker, company_name, analyzed_date, buy_score, min_score,
-                decision, skip_reason, scenario, trigger_type, trigger_mode,
-                sector, market_cap, current_price, target_price, stop_loss,
-                investment_period, portfolio_analysis, valuation_analysis,
-                sector_outlook, market_condition, rationale, risk_reward_ratio,
-                was_traded
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                ticker,
-                company_name,
-                analysis_date,
-                buy_score,
-                min_score,
-                watchlist_decision,
-                skip_reason or None,
-                scenario_str,
-                trigger_type,
-                trigger_mode,
-                sector,
-                _safe_float(item.get("market_cap")),
-                current_price,
-                target_price,
-                stop_loss,
-                str(item.get("investment_period") or "medium"),
-                str(item.get("portfolio_analysis") or ""),
-                str(item.get("valuation_analysis") or ""),
-                str(item.get("sector_outlook") or ""),
-                str(item.get("market_condition") or ""),
-                rationale,
-                rr,
-                was_traded,
-            ),
-        )
-        result["watchlist_id"] = cur.lastrowid
+        # Only actionable WATCH candidates go into us_watchlist_history;
+        # SKIP stays in us_analysis_performance_tracker for 7D/14D/30D stats,
+        # and BUY lives in us_stock_holdings + us_analysis_performance_tracker.
+        if action == "watch":
+            existing_watch = conn.execute(
+                """
+                SELECT id FROM us_watchlist_history
+                WHERE UPPER(ticker) = ? AND substr(analyzed_date, 1, 10) = ?
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                (ticker, analysis_date),
+            ).fetchone()
+            if existing_watch:
+                conn.execute(
+                    """
+                    UPDATE us_watchlist_history
+                    SET company_name = ?, buy_score = ?, min_score = ?,
+                        decision = ?, skip_reason = ?, scenario = ?,
+                        trigger_type = ?, trigger_mode = ?, sector = ?,
+                        market_cap = COALESCE(?, market_cap),
+                        current_price = COALESCE(?, current_price),
+                        target_price = COALESCE(?, target_price),
+                        stop_loss = COALESCE(?, stop_loss),
+                        investment_period = ?, portfolio_analysis = ?,
+                        valuation_analysis = ?, sector_outlook = ?,
+                        market_condition = ?, rationale = ?,
+                        risk_reward_ratio = COALESCE(?, risk_reward_ratio),
+                        was_traded = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        company_name,
+                        buy_score,
+                        min_score,
+                        watchlist_decision,
+                        skip_reason or None,
+                        scenario_str,
+                        trigger_type,
+                        trigger_mode,
+                        sector,
+                        _safe_float(item.get("market_cap")),
+                        current_price,
+                        target_price,
+                        stop_loss,
+                        str(item.get("investment_period") or "medium"),
+                        str(item.get("portfolio_analysis") or ""),
+                        str(item.get("valuation_analysis") or ""),
+                        str(item.get("sector_outlook") or ""),
+                        str(item.get("market_condition") or ""),
+                        rationale,
+                        rr,
+                        was_traded,
+                        existing_watch["id"],
+                    ),
+                )
+                result["watchlist_id"] = existing_watch["id"]
+                result["watchlist_status"] = "updated"
+            else:
+                cur = conn.execute(
+                    """
+                    INSERT INTO us_watchlist_history (
+                        ticker, company_name, analyzed_date, buy_score, min_score,
+                        decision, skip_reason, scenario, trigger_type, trigger_mode,
+                        sector, market_cap, current_price, target_price, stop_loss,
+                        investment_period, portfolio_analysis, valuation_analysis,
+                        sector_outlook, market_condition, rationale, risk_reward_ratio,
+                        was_traded
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        ticker,
+                        company_name,
+                        analysis_date,
+                        buy_score,
+                        min_score,
+                        watchlist_decision,
+                        skip_reason or None,
+                        scenario_str,
+                        trigger_type,
+                        trigger_mode,
+                        sector,
+                        _safe_float(item.get("market_cap")),
+                        current_price,
+                        target_price,
+                        stop_loss,
+                        str(item.get("investment_period") or "medium"),
+                        str(item.get("portfolio_analysis") or ""),
+                        str(item.get("valuation_analysis") or ""),
+                        str(item.get("sector_outlook") or ""),
+                        str(item.get("market_condition") or ""),
+                        rationale,
+                        rr,
+                        was_traded,
+                    ),
+                )
+                result["watchlist_id"] = cur.lastrowid
+                result["watchlist_status"] = "inserted"
         return result
 
     if action == "sell":
@@ -781,6 +840,37 @@ def handle_post_decisions(payload: Any, trigger_export: bool = True) -> dict[str
     }
 
 
+def handle_prune_watchlist(trigger_export: bool = True) -> dict[str, Any]:
+    """Remove rejected (no_entry/skip) rows from us_watchlist_history while keeping performance tracker intact."""
+    with _WRITE_LOCK:
+        run_us_daily.ensure_database_initialized()
+        with _connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM us_watchlist_history WHERE LOWER(COALESCE(decision, '')) IN ('no_entry', 'skip', 'reject')"
+            )
+            deleted = cur.rowcount
+            remaining = conn.execute("SELECT COUNT(*) AS c FROM us_watchlist_history").fetchone()["c"]
+            conn.commit()
+
+        exported = False
+        export_error: str | None = None
+        if trigger_export:
+            try:
+                run_us_daily.export_dashboard_json()
+                exported = True
+            except Exception as exc:
+                logger.warning("Dashboard JSON re-export after watchlist prune failed: %s", exc)
+                export_error = str(exc)
+
+    return {
+        "ok": True,
+        "deleted": deleted,
+        "remaining_watchlist": remaining,
+        "dashboard_exported": exported,
+        "export_error": export_error,
+    }
+
+
 class AgentAPIHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -848,6 +938,13 @@ class AgentAPIHandler(BaseHTTPRequestHandler):
                     HTTPStatus.OK,
                     {"ok": True, "exported_at": datetime.now().isoformat(timespec="seconds")},
                 )
+                return
+
+            if route == "/watchlist/prune":
+                export_param = (params.get("export") or ["true"])[0].lower()
+                trigger_export = export_param not in {"0", "false", "no"}
+                res = handle_prune_watchlist(trigger_export=trigger_export)
+                self._send_json(HTTPStatus.OK, res)
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {route}"})
