@@ -46,7 +46,10 @@ def _load_dotenv_file(path: Path) -> None:
 
 
 def _build_headers(has_body: bool = False) -> dict[str, str]:
-    headers: dict[str, str] = {"Accept": "application/json"}
+    headers: dict[str, str] = {
+        "Accept": "application/json",
+        "User-Agent": "prism-remote-client/1.0",
+    }
     if has_body:
         headers["Content-Type"] = "application/json"
 
