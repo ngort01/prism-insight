@@ -14,9 +14,40 @@ Two-service Docker Compose stack for running the **LLM-free US PRISM worker** an
    - `PRISM_US_MARKET_DATA_SOURCES=yfinance`
    - `US_SCREENING_UNIVERSE=major_indices`
    - `AUTO_CLOSE_PAPER_POSITIONS=true` (auto-closes paper positions in SQLite when `stop_loss` or `target_price` is hit)
+   - `PRISM_API_TOKEN=<random-secret>` (recommended Bearer token for `/api/agent/*` read + write-back API; fails closed with `503` if unset)
+   - `PRISM_API_AUTH_MODE=bearer` (set to `cloudflare_only` only if you intentionally rely solely on Cloudflare Access with no Bearer token)
 7. Click **Deploy**.
 
-> **Security note:** `my-dashboard` has no built-in authentication. Keep it behind your LAN/Tailscale or enable Coolify's HTTP Basic Auth / forward-auth middleware if exposed publicly.
+> **Security note:** `my-dashboard` has no built-in user login. Keep it behind Cloudflare Access, Tailscale, or Coolify forward-auth.
+
+## Remote Agent API (`/api/agent/*`)
+
+`prism-worker` runs an internal HTTP API on port `8787` (Docker network only), proxied by `prism-dashboard` at `/api/agent/*`:
+
+| Method | Path | Purpose |
+| :--- | :--- | :--- |
+| `GET` | `/api/agent/health` | DB/trigger status and row counts |
+| `GET` | `/api/agent/context` | Latest `trigger_results_us.json`, recent cronjob candidates, holdings, watchlist, trade history, and portfolio limits (`?date=`, `?days=14`, `?ticker=`, `?decision=`, `?limit=100`) |
+| `POST` | `/api/agent/decisions` | Write back AI `buy` / `watch` / `skip` / `sell` / `hold_review` decisions to SQLite and immediately refresh `us_dashboard_data_en.json` |
+| `POST` | `/api/agent/export` | Re-export `us_dashboard_data_en.json` on demand |
+
+### Calling from a local machine behind Cloudflare Access
+
+Browser logins (`CF_Authorization` cookie) cannot be used by terminal scripts. To call the API locally:
+1. In Cloudflare Zero Trust: **Access → Service Auth → Service Tokens → Create Service Token**.
+2. In your PRISM Cloudflare Access Application: add a **Service Auth** policy selecting that token.
+3. Add these variables to your local gitignored `.env`:
+   ```dotenv
+   PRISM_REMOTE_URL=https://your-prism-domain.example.com
+   CF_ACCESS_CLIENT_ID=<your-cf-client-id>
+   CF_ACCESS_CLIENT_SECRET=<your-cf-client-secret>
+   PRISM_API_TOKEN=<same-token-as-coolify>
+   ```
+4. Verify locally:
+   ```bash
+   python my-deploy/remote_client.py health
+   python my-deploy/remote_client.py context --days 7
+   ```
 
 ## Manual Commands (Coolify → `prism-worker` Terminal)
 

@@ -8,6 +8,9 @@ services:
     environment:
       - NODE_ENV=production
       - DASHBOARD_DATA_DIR=/data/dashboard
+      - PRISM_WORKER_API_URL=http://prism-worker:${PRISM_AGENT_API_PORT:-8787}
+      - PRISM_API_TOKEN=${PRISM_API_TOKEN:-}
+      - PRISM_API_AUTH_MODE=${PRISM_API_AUTH_MODE:-bearer}
     volumes:
       - prism-data:/data:ro
     depends_on:
@@ -25,6 +28,7 @@ services:
       - US_SCREENING_UNIVERSE=${US_SCREENING_UNIVERSE:-major_indices}
       - AUTO_CLOSE_PAPER_POSITIONS=${AUTO_CLOSE_PAPER_POSITIONS:-true}
       - DASHBOARD_DATA_DIR=/data/dashboard
+      - PRISM_AGENT_API_PORT=${PRISM_AGENT_API_PORT:-8787}
     volumes:
       - prism-data:/data
     restart: unless-stopped
