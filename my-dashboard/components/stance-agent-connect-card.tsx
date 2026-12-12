@@ -4,7 +4,6 @@ import { useEffect, useMemo, useState } from "react"
 import { Check, Copy, ExternalLink } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 
 const DISCOVERY_PATH = "/.well-known/stance.json"
 
@@ -60,83 +59,76 @@ export function StanceAgentConnectCard({ ko }: { ko: boolean }) {
   }
 
   return (
-    <Card className="gap-0 py-0 rounded-lg shadow-none">
-      <CardHeader className="px-5 pt-4 pb-3">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div className="space-y-1.5 min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <CardTitle className="text-sm font-medium">
-                {ko ? "내 자동매매 전략도 기록 시작하기" : "Start tracking my automated strategy"}
-              </CardTitle>
-              <Badge variant="outline" className="text-[10px] font-normal text-muted-foreground">
-                {ko ? "추천" : "Recommended"}
-              </Badge>
-              <Badge variant="outline" className="text-[10px] font-normal text-muted-foreground">
-                {ko ? "바로 시작" : "Start now"}
-              </Badge>
-            </div>
-            <p className="max-w-2xl text-sm leading-relaxed text-muted-foreground">
-              {ko
-                ? "Codex CLI, Claude Code, Cursor처럼 프로젝트 파일을 다룰 수 있는 AI를 쓰고 있다면, 아래 지시문 하나로 연결할 수 있습니다."
-                : "Using Codex CLI, Claude Code, Cursor, or another AI that can work with project files? One instruction handles the connection."}
-            </p>
+    <section className="rounded-lg border border-border/80 bg-card/30 overflow-hidden">
+      <div className="px-4 py-3.5 border-b border-border/70 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="space-y-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-semibold text-foreground">
+              {ko ? "내 자동매매 전략도 기록 시작하기" : "Start tracking my automated strategy"}
+            </h3>
+            <Badge variant="outline" className="text-[10px] font-normal text-muted-foreground">
+              {ko ? "추천" : "Recommended"}
+            </Badge>
           </div>
-          <Button onClick={copyPrompt} className="w-full shrink-0 sm:w-auto">
-            {copied ? <Check className="mr-2 h-4 w-4" /> : <Copy className="mr-2 h-4 w-4" />}
-            {copied
-              ? (ko ? "복사 완료" : "Copied")
-              : (ko ? "AI에게 줄 지시문 복사" : "Copy instructions for my AI")}
-          </Button>
+          <p className="max-w-2xl text-xs leading-relaxed text-muted-foreground">
+            {ko
+              ? "Codex CLI, Claude Code, Cursor처럼 프로젝트 파일을 다룰 수 있는 AI를 쓰고 있다면, 아래 지시문 하나로 연결할 수 있습니다."
+              : "Using Codex CLI, Claude Code, Cursor, or another AI that can work with project files? One instruction handles the connection."}
+          </p>
         </div>
-      </CardHeader>
+        <Button size="sm" onClick={copyPrompt} className="w-full shrink-0 sm:w-auto">
+          {copied ? <Check className="mr-1.5 size-3.5" /> : <Copy className="mr-1.5 size-3.5" />}
+          {copied
+            ? (ko ? "복사 완료" : "Copied")
+            : (ko ? "AI에게 줄 지시문 복사" : "Copy instructions for my AI")}
+        </Button>
+      </div>
 
-      <CardContent className="space-y-4 px-5 pb-5">
-        <ol className="grid gap-px overflow-hidden rounded-md border bg-border sm:grid-cols-2 lg:grid-cols-4">
-          {[
-            [ko ? "1. 내 전략 폴더 열기" : "1. Open the strategy folder", ko ? "AI 코딩 도구에서 프로젝트를 엽니다" : "Open the project in your AI coding tool"],
-            [ko ? "2. AI 채팅에 붙여넣기" : "2. Paste into its chat", ko ? "복사한 지시문을 그대로 보냅니다" : "Send the copied instruction as-is"],
-            [ko ? "3. AI가 찾은 내용 확인" : "3. Review what it found", ko ? "한국·미국 전략, 이름, 소개를 확인하고 승인" : "Approve the strategies, names, and profiles"],
-            [ko ? "4. 자동 연결 완료" : "4. Connection complete", ko ? "등록, 비밀키 보관, 코드 수정, 테스트까지" : "Registration, secret storage, code, and tests"],
-          ].map(([title, description]) => (
-            <li key={title} className="bg-card p-4">
-              <div className="text-sm font-medium">{title}</div>
-              <div className="mt-1 text-xs leading-relaxed text-muted-foreground">{description}</div>
-            </li>
-          ))}
-        </ol>
+      <ol className="grid sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-border/70 border-b border-border/70">
+        {[
+          [ko ? "1. 내 전략 폴더 열기" : "1. Open the strategy folder", ko ? "AI 코딩 도구에서 프로젝트를 엽니다" : "Open the project in your AI coding tool"],
+          [ko ? "2. AI 채팅에 붙여넣기" : "2. Paste into its chat", ko ? "복사한 지시문을 그대로 보냅니다" : "Send the copied instruction as-is"],
+          [ko ? "3. AI가 찾은 내용 확인" : "3. Review what it found", ko ? "한국·미국 전략, 이름, 소개를 확인하고 승인" : "Approve the strategies, names, and profiles"],
+          [ko ? "4. 자동 연결 완료" : "4. Connection complete", ko ? "등록, 비밀키 보관, 코드 수정, 테스트까지" : "Registration, secret storage, code, and tests"],
+        ].map(([title, description]) => (
+          <li key={title} className="px-4 py-3">
+            <div className="text-[13px] font-medium text-foreground">{title}</div>
+            <div className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{description}</div>
+          </li>
+        ))}
+      </ol>
 
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div>
-            <div className="text-sm font-medium">
-              {ko ? "등록하면 바로" : "Right after registration"}
-            </div>
-            <div className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              {ko ? "‘기록 쌓는 중’ 목록에 나타나고, 첫 판단부터 성과가 공개됩니다." : "It appears under Building a record, and performance is visible from the first decision."}
-            </div>
+      <div className="px-4 py-3 grid gap-3 sm:grid-cols-2 border-b border-border/70">
+        <div>
+          <div className="text-xs font-medium text-foreground">
+            {ko ? "등록하면 바로" : "Right after registration"}
           </div>
-          <div>
-            <div className="text-sm font-medium">
-              {ko ? "공식 순위에 들어가는 때" : "When official ranking begins"}
-            </div>
-            <div className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              {ko ? "주식은 63거래일 동안 기록하고, 자산의 1% 이상을 넣었던 거래를 20번 마치면 들어갑니다. 그전 기록도 숨기지 않습니다." : "For stocks: record 63 trading days and close 20 positions that each used at least 1% of assets. Earlier records remain visible."}
-            </div>
+          <div className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+            {ko ? "‘기록 쌓는 중’ 목록에 나타나고, 첫 판단부터 성과가 공개됩니다." : "It appears under Building a record, and performance is visible from the first decision."}
           </div>
         </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4 text-xs text-muted-foreground">
-          <span>{ko ? "연결한 날부터 새 기록 시작 · 과거 성과 끼워 넣기 없음" : "A fresh record starts on connection day · no historical backfill"}</span>
-          <a
-            href={DISCOVERY_PATH}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 font-medium text-foreground hover:underline"
-          >
-            {ko ? "개발자용 연결 규칙" : "Technical connection rules"}
-            <ExternalLink className="h-3 w-3" />
-          </a>
+        <div>
+          <div className="text-xs font-medium text-foreground">
+            {ko ? "공식 순위에 들어가는 때" : "When official ranking begins"}
+          </div>
+          <div className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+            {ko ? "주식은 63거래일 동안 기록하고, 자산의 1% 이상을 넣었던 거래를 20번 마치면 들어갑니다. 그전 기록도 숨기지 않습니다." : "For stocks: record 63 trading days and close 20 positions that each used at least 1% of assets. Earlier records remain visible."}
+          </div>
         </div>
-      </CardContent>
-    </Card>
+      </div>
+
+      <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-muted-foreground">
+        <span>{ko ? "연결한 날부터 새 기록 시작 · 과거 성과 끼워 넣기 없음" : "A fresh record starts on connection day · no historical backfill"}</span>
+        <a
+          href={DISCOVERY_PATH}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 font-medium text-foreground hover:underline"
+        >
+          {ko ? "개발자용 연결 규칙" : "Technical connection rules"}
+          <ExternalLink className="size-3" />
+        </a>
+      </div>
+    </section>
   )
 }

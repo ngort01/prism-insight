@@ -1,10 +1,12 @@
 "use client"
 
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { useMemo, useState } from "react"
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight } from "lucide-react"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { Badge } from "@/components/ui/badge"
 import { useLanguage } from "@/components/language-provider"
 import { formatCurrency as formatCurrencyUtil, formatPercent as formatPercentUtil } from "@/lib/currency"
+import { formatPeriodLabel, resolveHolding } from "@/lib/stock-helpers"
+import { PriceRangeBar, RiskRewardBadge, ScoreMeter } from "@/components/stock-indicators"
 import type { Holding, Market } from "@/types/dashboard"
 
 interface HoldingsTableProps {
@@ -15,13 +17,36 @@ interface HoldingsTableProps {
   market?: Market
 }
 
-export function HoldingsTable({ holdings, onStockClick, title = "보유 종목", isRealTrading = false, market = "KR" }: HoldingsTableProps) {
+type SortKey =
+  | "ticker"
+  | "profitRate"
+  | "currentPrice"
+  | "upsidePct"
+  | "riskReward"
+  | "score"
+  | "holdingDays"
+  | "quantity"
+  | "value"
+  | "profit"
+  | "weight"
+
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" })
+
+export function HoldingsTable({
+  holdings,
+  onStockClick,
+  title = "Active Holdings",
+  isRealTrading = false,
+  market = "US",
+}: HoldingsTableProps) {
   const { language, t } = useLanguage()
+  const ko = language === "ko"
+  const [sortKey, setSortKey] = useState<SortKey>(isRealTrading ? "weight" : "profitRate")
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc")
+  const [sortAnnouncement, setSortAnnouncement] = useState("")
 
-  const isUSMarket = market === "US"
-
-  const formatCurrency = (value: number | undefined) => {
-    if (value === undefined || value === null) return isUSMarket ? "$0.00" : "₩0"
+  const formatCurrency = (value: number | undefined | null) => {
+    if (value === undefined || value === null) return "—"
     return formatCurrencyUtil(value, market, language as "ko" | "en")
   }
 
@@ -30,196 +55,309 @@ export function HoldingsTable({ holdings, onStockClick, title = "보유 종목",
     return formatPercentUtil(value, true)
   }
 
-  const formatWeight = (value: number | undefined) => {
-    if (value === undefined || value === null) return "-"
-    return `${value.toFixed(2)}%`
+  const resolvedRows = useMemo(
+    () => holdings.map((h) => ({ raw: h, resolved: resolveHolding(h) })),
+    [holdings]
+  )
+
+  const handleSort = (key: SortKey, label: string) => {
+    const nextDir: "asc" | "desc" =
+      sortKey === key ? (sortDir === "asc" ? "desc" : "asc") : "desc"
+    setSortKey(key)
+    setSortDir(nextDir)
+    setSortAnnouncement(
+      `Sorted by ${label}, ${nextDir === "asc" ? "ascending" : "descending"}, ${holdings.length} rows`
+    )
+  }
+
+  const sortedRows = useMemo(() => {
+    const factor = sortDir === "asc" ? 1 : -1
+    return [...resolvedRows].sort((a, b) => {
+      const ra = a.resolved
+      const rb = b.resolved
+      switch (sortKey) {
+        case "ticker":
+          return factor * collator.compare(ra.ticker, rb.ticker)
+        case "profitRate":
+          return factor * ((ra.profitRate ?? 0) - (rb.profitRate ?? 0))
+        case "currentPrice":
+          return factor * ((ra.currentPrice ?? 0) - (rb.currentPrice ?? 0))
+        case "upsidePct":
+          return factor * ((ra.upsidePct ?? -999) - (rb.upsidePct ?? -999))
+        case "riskReward":
+          return factor * ((ra.riskRewardRatio ?? -1) - (rb.riskRewardRatio ?? -1))
+        case "score":
+          return factor * ((ra.buyScore ?? -1) - (rb.buyScore ?? -1))
+        case "holdingDays":
+          return factor * ((ra.holdingDays ?? 0) - (rb.holdingDays ?? 0))
+        case "quantity":
+          return factor * ((a.raw.quantity ?? 0) - (b.raw.quantity ?? 0))
+        case "value":
+          return factor * ((a.raw.value ?? 0) - (b.raw.value ?? 0))
+        case "profit":
+          return factor * ((a.raw.profit ?? 0) - (b.raw.profit ?? 0))
+        case "weight":
+          return factor * ((a.raw.weight ?? 0) - (b.raw.weight ?? 0))
+        default:
+          return 0
+      }
+    })
+  }, [resolvedRows, sortKey, sortDir])
+
+  const renderSortIcon = (key: SortKey) => {
+    if (sortKey !== key) {
+      return <ArrowUpDown className="size-3 opacity-35" aria-hidden="true" />
+    }
+    return sortDir === "asc" ? (
+      <ArrowUp className="size-3 text-foreground" aria-hidden="true" />
+    ) : (
+      <ArrowDown className="size-3 text-foreground" aria-hidden="true" />
+    )
+  }
+
+  const sortableHead = (key: SortKey, label: string, align: "left" | "right" = "right") => {
+    const isSorted = sortKey === key
+    return (
+      <TableHead
+        scope="col"
+        aria-sort={isSorted ? (sortDir === "asc" ? "ascending" : "descending") : undefined}
+        className={`h-9 p-0 text-xs font-normal text-muted-foreground ${
+          align === "left" ? "text-left" : "text-right"
+        }`}
+      >
+        <button
+          type="button"
+          aria-description="Sortable"
+          onClick={() => handleSort(key, label)}
+          className={`inline-flex w-full h-9 items-center gap-1 px-3 hover:text-foreground transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring ${
+            align === "left" ? "justify-start first:pl-4" : "justify-end"
+          }`}
+        >
+          <span>{label}</span>
+          {renderSortIcon(key)}
+        </button>
+      </TableHead>
+    )
   }
 
   return (
-    <Card className="gap-0 py-0 rounded-lg shadow-none">
-      <CardHeader className="px-5 pt-4 pb-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <CardTitle className="text-sm font-medium">{title}</CardTitle>
-            {isRealTrading ? (
-              <>
-                <Badge variant="outline" className="text-[10px] font-normal text-muted-foreground">
-                  {isUSMarket ? (language === "ko" ? "미국 실전투자" : "US Real") : t("badge.realTrading")}
-                </Badge>
-                <Badge variant="outline" className="text-[10px] font-normal text-muted-foreground">
-                  {isUSMarket ? "Season 1" : t("badge.season2")}
-                </Badge>
-              </>
-            ) : (
-              <Badge variant="outline" className="text-[10px] font-normal text-muted-foreground">
-                {isUSMarket ? (language === "ko" ? "미국 시뮬레이션" : "US Simulation") : t("badge.aiSimulation")}
-              </Badge>
-            )}
-          </div>
-          <span className="text-xs text-muted-foreground font-mono tabular-nums">
-            {holdings.length}{isRealTrading ? "" : " / 10"}
+    <section
+      aria-label={title}
+      className="rounded-lg border border-border/80 bg-card/30 overflow-hidden"
+    >
+      {/* Clean Flat Header Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-border/70">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h2 className="text-sm font-semibold tracking-tight text-foreground">{title}</h2>
+          <span className="text-xs text-muted-foreground">
+            {isRealTrading
+              ? market === "US"
+                ? ko
+                  ? "미국 실전투자"
+                  : "US Real"
+                : t("badge.realTrading")
+              : market === "US"
+                ? ko
+                  ? "미국 시뮬레이션"
+                  : "US Simulation"
+                : t("badge.aiSimulation")}
           </span>
         </div>
-      </CardHeader>
-      <CardContent className="px-0 pb-1">
-        {holdings.length === 0 ? (
-          <div className="px-5 pb-5 space-y-3">
-            {!isRealTrading && (
-              <div className="grid grid-cols-10 gap-1" aria-hidden="true">
-                {Array.from({ length: 10 }).map((_, i) => (
-                  <div key={i} className="h-5 rounded border border-dashed border-border" />
-                ))}
-              </div>
-            )}
-            <p className="text-sm text-muted-foreground">
-              <span className="font-medium text-foreground">
-                {language === "ko" ? "보유 종목 없음." : "No open positions."}
-              </span>{" "}
-              {language === "ko"
-                ? "전액 현금으로 매수 신호를 기다리는 중입니다."
-                : "Fully in cash, waiting for the next buy signal."}
-            </p>
-          </div>
-        ) : (
-        <div className="overflow-x-auto">
+        <span className="text-xs text-muted-foreground font-mono tabular-nums">
+          {holdings.length}
+          {isRealTrading ? (ko ? " 종목" : " open") : " / 10 slots"}
+        </span>
+      </div>
+
+      {/* Visually hidden live announcement for sort */}
+      <div role="status" className="sr-only">
+        {sortAnnouncement}
+      </div>
+
+      {holdings.length === 0 ? (
+        <div className="px-4 py-5 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-muted-foreground">
+            <span className="font-medium text-foreground">
+              {ko ? "보유 종목 없음." : "No open positions."}
+            </span>{" "}
+            {ko
+              ? "전액 현금으로 매수 신호를 기다리는 중입니다."
+              : "100% cash, waiting for the next qualified buy signal."}
+          </p>
+        </div>
+      ) : (
+        <div
+          role="region"
+          aria-label={title}
+          tabIndex={0}
+          className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-ring"
+        >
           <Table>
             <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                <TableHead className="text-xs font-normal text-muted-foreground first:pl-5">{t("table.stockName")}</TableHead>
-                {!isRealTrading && <TableHead className="text-xs font-normal text-muted-foreground first:pl-5">{t("table.sector")}</TableHead>}
+              <TableRow className="hover:bg-transparent border-border/70">
+                {sortableHead("ticker", ko ? "종목" : "Stock", "left")}
                 {isRealTrading ? (
                   <>
-                    <TableHead className="text-right text-xs font-normal text-muted-foreground last:pr-5">{t("table.quantity")}</TableHead>
-                    <TableHead className="text-right text-xs font-normal text-muted-foreground last:pr-5">{t("table.avgPrice")}</TableHead>
-                    <TableHead className="text-right text-xs font-normal text-muted-foreground last:pr-5">{t("table.currentPrice")}</TableHead>
-                    <TableHead className="text-right text-xs font-normal text-muted-foreground last:pr-5">{t("table.totalValue")}</TableHead>
-                    <TableHead className="text-right text-xs font-normal text-muted-foreground last:pr-5">{t("table.profitAmount")}</TableHead>
-                    <TableHead className="text-right text-xs font-normal text-muted-foreground last:pr-5">{t("table.profitRate")}</TableHead>
-                    <TableHead className="text-right text-xs font-normal text-muted-foreground last:pr-5">{t("table.weight")}</TableHead>
+                    {sortableHead("profitRate", t("table.profitRate"))}
+                    {sortableHead("profit", t("table.profitAmount"))}
+                    {sortableHead("currentPrice", ko ? "현재가 / 평단" : "Current / Avg")}
+                    {sortableHead("quantity", t("table.quantity"))}
+                    {sortableHead("value", t("table.totalValue"))}
+                    {sortableHead("weight", t("table.weight"))}
                   </>
                 ) : (
                   <>
-                    <TableHead className="text-right text-xs font-normal text-muted-foreground last:pr-5">{t("table.buyPrice")}</TableHead>
-                    <TableHead className="text-right text-xs font-normal text-muted-foreground last:pr-5">{t("table.currentPrice")}</TableHead>
-                    <TableHead className="text-right text-xs font-normal text-muted-foreground last:pr-5">{t("table.targetPrice")}</TableHead>
-                    <TableHead className="text-right text-xs font-normal text-muted-foreground last:pr-5">{t("table.stopLoss")}</TableHead>
-                    <TableHead className="text-right text-xs font-normal text-muted-foreground last:pr-5">{t("table.profitRate")}</TableHead>
-                    <TableHead className="text-right text-xs font-normal text-muted-foreground last:pr-5">{t("table.holdingDays")}</TableHead>
-                    <TableHead className="text-right text-xs font-normal text-muted-foreground last:pr-5">{t("table.period")}</TableHead>
+                    {sortableHead("profitRate", t("table.profitRate"))}
+                    {sortableHead("currentPrice", ko ? "현재가 / 매수가" : "Current / Entry")}
+                    {sortableHead("upsidePct", ko ? "손절 — 목표 구간" : "Stop → Target Range", "left")}
+                    {sortableHead("score", ko ? "점수 · 손익비" : "Score · R/R")}
+                    {sortableHead("holdingDays", ko ? "보유일" : "Held")}
                   </>
                 )}
+                <TableHead className="w-8 pr-3" aria-hidden="true" />
               </TableRow>
             </TableHeader>
             <TableBody>
-              {holdings.map((holding) => {
-                const stockName = holding.company_name || holding.name || t("table.unknown")
-                const buyPrice = holding.buy_price || holding.avg_price || 0
-                
+              {sortedRows.map(({ raw: holding, resolved }) => {
+                const isGain = resolved.profitRate >= 0
                 return (
                   <TableRow
                     key={holding.ticker}
-                    className="cursor-pointer hover:bg-muted/50 transition-colors font-mono tabular-nums text-[13px]"
+                    tabIndex={0}
                     onClick={() => onStockClick(holding)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault()
+                        onStockClick(holding)
+                      }
+                    }}
+                    className="group cursor-pointer border-border/60 hover:bg-muted/40 focus-visible:bg-muted/50 focus-visible:outline-none transition-colors"
                   >
-                    <TableCell className="pl-5 font-sans">
-                      <div>
-                        <p className="font-medium text-foreground">{stockName}</p>
-                        <p className="text-xs text-muted-foreground">{holding.ticker}</p>
+                    {/* Stock & Sector */}
+                    <TableCell className="pl-4 py-3 whitespace-normal min-w-[180px]">
+                      <div className="flex items-baseline gap-2">
+                        <span className="font-mono font-semibold text-[13px] text-foreground">
+                          {resolved.ticker}
+                        </span>
+                        {resolved.allocation < 1 && (
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
+                            {Math.round(resolved.allocation * 100)}% slot
+                          </span>
+                        )}
                       </div>
+                      <p className="text-xs text-muted-foreground truncate max-w-[220px]">
+                        {resolved.companyName}
+                        {resolved.sector ? ` · ${resolved.sector}` : ""}
+                      </p>
                     </TableCell>
-                    
-                    {!isRealTrading && (
-                      <TableCell className="font-sans">
-                        <Badge variant="outline" className="text-xs font-normal text-muted-foreground">
-                          {holding.sector || holding.scenario?.sector || "-"}
-                        </Badge>
-                      </TableCell>
-                    )}
-                    
+
                     {isRealTrading ? (
                       <>
-                        <TableCell className="text-right font-medium">
-                          {(holding.quantity || 0).toLocaleString()}{t("common.shares")}
-                        </TableCell>
-                        <TableCell className="text-right text-muted-foreground">
-                          {formatCurrency(holding.avg_price)}
-                        </TableCell>
-                        <TableCell className="text-right font-medium">
-                          {formatCurrency(holding.current_price)}
-                        </TableCell>
-                        <TableCell className="text-right text-xs font-normal text-muted-foreground last:pr-5">
-                          {formatCurrency(holding.value)}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <span className={`font-semibold ${(holding.profit || 0) >= 0 ? "text-success" : "text-destructive"}`}>
-                            {formatCurrency(holding.profit)}
-                          </span>
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <span className={`font-medium ${(holding.profit_rate || 0) >= 0 ? "text-success" : "text-destructive"}`}>
+                        <TableCell className="text-right font-mono tabular-nums text-[13px]">
+                          <span className={`font-semibold ${isGain ? "text-success" : "text-destructive"}`}>
                             {formatPercent(holding.profit_rate)}
                           </span>
                         </TableCell>
-                        <TableCell className="text-right text-muted-foreground pr-5">
-                          {formatWeight(holding.weight)}
+                        <TableCell className="text-right font-mono tabular-nums text-[13px]">
+                          <span className={`font-medium ${(holding.profit || 0) >= 0 ? "text-success" : "text-destructive"}`}>
+                            {formatCurrency(holding.profit)}
+                          </span>
+                        </TableCell>
+                        <TableCell className="text-right font-mono tabular-nums text-[13px]">
+                          <div className="font-medium text-foreground">
+                            {formatCurrency(holding.current_price)}
+                          </div>
+                          <div className="text-[11px] text-muted-foreground">
+                            {ko ? "평단 " : "Avg "}
+                            {formatCurrency(holding.avg_price)}
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-right font-mono tabular-nums text-[13px] text-foreground">
+                          {(holding.quantity || 0).toLocaleString()}
+                          {t("common.shares")}
+                        </TableCell>
+                        <TableCell className="text-right font-mono tabular-nums text-[13px] text-muted-foreground">
+                          {formatCurrency(holding.value)}
+                        </TableCell>
+                        <TableCell className="text-right font-mono tabular-nums text-[13px] text-muted-foreground">
+                          {holding.weight !== undefined ? `${holding.weight.toFixed(1)}%` : "—"}
                         </TableCell>
                       </>
                     ) : (
                       <>
-                        <TableCell className="text-right text-muted-foreground">
-                          {formatCurrency(buyPrice)}
-                          {(holding.allocation ?? 1) < 1 || (holding.add_count || 0) > 0 ? (
-                            <div className="mt-1 flex flex-col items-end gap-0.5">
-                              <Badge variant="outline" className="text-[10px] px-1.5 py-0">
-                                {language === "ko"
-                                  ? holding.allocation_label || `비중 ${Math.round((holding.allocation ?? 1) * 100)}%`
-                                  : (holding.allocation_label || `${Math.round((holding.allocation ?? 1) * 100)}%`).replace("비중", "Alloc")}
-                              </Badge>
-                              {(holding.add_count || 0) > 0 && holding.average_entry ? (
-                                <span className="text-[10px]">
-                                  {language === "ko" ? "평균 " : "Avg "}{formatCurrency(holding.average_entry)}
-                                </span>
-                              ) : null}
-                            </div>
-                          ) : null}
-                        </TableCell>
-                        <TableCell className="text-right font-medium">
-                          {formatCurrency(holding.current_price)}
-                        </TableCell>
-                        <TableCell className="text-right text-success">
-                          {formatCurrency(holding.target_price)}
-                        </TableCell>
-                        <TableCell className="text-right text-destructive">
-                          {formatCurrency(holding.stop_loss)}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <span className={`font-medium ${(holding.profit_rate || 0) >= 0 ? "text-success" : "text-destructive"}`}>
-                            {formatPercent(holding.profit_rate)}
+                        {/* Return */}
+                        <TableCell className="text-right font-mono tabular-nums text-[13px]">
+                          <span className={`font-semibold ${isGain ? "text-success" : "text-destructive"}`}>
+                            {formatPercent(resolved.profitRate)}
                           </span>
-                          {(holding.allocation ?? 1) < 1 && holding.slot_profit_rate !== undefined ? (
-                            <div className="text-[10px] text-muted-foreground">
-                              {language === "ko" ? "슬롯 기준 " : "Slot "}{formatPercent(holding.slot_profit_rate)}
+                          {resolved.allocation < 1 && resolved.slotProfitRate !== null && (
+                            <div className="text-[11px] text-muted-foreground">
+                              {ko ? "슬롯 " : "Slot "}
+                              {formatPercent(resolved.slotProfitRate)}
                             </div>
-                          ) : null}
+                          )}
                         </TableCell>
-                        <TableCell className="text-right text-muted-foreground">
-                          {holding.holding_days || 0}{t("common.days")}
+
+                        {/* Current / Entry */}
+                        <TableCell className="text-right font-mono tabular-nums text-[13px]">
+                          <div className="font-medium text-foreground">
+                            {formatCurrency(resolved.currentPrice)}
+                          </div>
+                          <div className="text-[11px] text-muted-foreground">
+                            {ko ? "매수 " : "Entry "}
+                            {formatCurrency(resolved.entryPrice)}
+                          </div>
                         </TableCell>
-                        <TableCell className="text-right pr-5 font-sans">
-                          <Badge variant={holding.investment_period === "단기" ? "secondary" : "outline"} className="text-xs font-normal">
-                            {holding.investment_period || "-"}
-                          </Badge>
+
+                        {/* Stop -> Target Range Gauge */}
+                        <TableCell className="px-3 py-3">
+                          <PriceRangeBar
+                            current={resolved.currentPrice}
+                            stop={resolved.stopLoss}
+                            target={resolved.targetPrice}
+                            entry={resolved.entryPrice}
+                            market={market}
+                            language={language as "ko" | "en"}
+                          />
+                        </TableCell>
+
+                        {/* Score & R/R */}
+                        <TableCell className="text-right">
+                          <div className="flex flex-col items-end gap-1">
+                            {resolved.buyScore !== null ? (
+                              <ScoreMeter score={resolved.buyScore} minScore={resolved.minScore} compact />
+                            ) : null}
+                            <RiskRewardBadge ratio={resolved.riskRewardRatio} />
+                          </div>
+                        </TableCell>
+
+                        {/* Held Days & Period */}
+                        <TableCell className="text-right font-mono tabular-nums text-[13px]">
+                          <div className="text-foreground">
+                            {resolved.holdingDays}
+                            {t("common.days")}
+                          </div>
+                          <div className="text-[11px] text-muted-foreground font-sans">
+                            {formatPeriodLabel(resolved.investmentPeriod)}
+                          </div>
                         </TableCell>
                       </>
                     )}
+
+                    {/* Inspect chevron */}
+                    <TableCell className="pr-3 text-right">
+                      <ChevronRight
+                        className="size-4 text-muted-foreground/40 group-hover:text-foreground transition-colors inline-block"
+                        aria-hidden="true"
+                      />
+                    </TableCell>
                   </TableRow>
                 )
               })}
             </TableBody>
           </Table>
         </div>
-        )}
-      </CardContent>
-    </Card>
+      )}
+    </section>
   )
 }

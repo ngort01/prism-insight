@@ -1,20 +1,17 @@
 "use client"
 
-import { Card, CardContent } from "@/components/ui/card"
+import { Shield } from "lucide-react"
 import { useLanguage } from "@/components/language-provider"
 import { formatCurrency as formatCurrencyUtil, getSeasonInfo, getDaysElapsed } from "@/lib/currency"
-import type { Summary, Market } from "@/types/dashboard"
+import { formatRegimeLabel, pluralize } from "@/lib/stock-helpers"
+import { SlotExposureBar } from "@/components/stock-indicators"
+import type { Summary, Market, Holding, WatchlistStock, TriggerReliabilityData } from "@/types/dashboard"
 
 type Tone = "gain" | "loss" | "neutral"
-const TONE_CLASS: Record<Tone, string> = { gain: "text-success", loss: "text-destructive", neutral: "text-foreground" }
-
-interface Metric {
-  label: string
-  value: string
-  change: string
-  changeValue?: string
-  description?: string
-  tone: Tone
+const TONE_CLASS: Record<Tone, string> = {
+  gain: "text-success",
+  loss: "text-destructive",
+  neutral: "text-foreground",
 }
 
 interface MetricsCardsProps {
@@ -24,6 +21,10 @@ interface MetricsCardsProps {
     name?: string
     profit?: number
   }>
+  holdings?: Holding[]
+  watchlist?: WatchlistStock[]
+  triggerReliability?: TriggerReliabilityData
+  onNavigateToInsights?: () => void
   tradingHistoryCount?: number
   tradingHistoryTotalProfit?: number
   tradingHistoryAvgProfit?: number
@@ -36,7 +37,10 @@ interface MetricsCardsProps {
 
 export function MetricsCards({
   summary,
-  realPortfolio = [],
+  holdings = [],
+  watchlist = [],
+  triggerReliability,
+  onNavigateToInsights,
   tradingHistoryCount = 0,
   tradingHistoryTotalProfit = 0,
   tradingHistoryAvgProfit = 0,
@@ -44,157 +48,217 @@ export function MetricsCards({
   tradingHistoryWinRate = 0,
   tradingHistoryWinCount = 0,
   tradingHistoryLossCount = 0,
-  market = "KR"
+  market = "KR",
 }: MetricsCardsProps) {
   const { language, t } = useLanguage()
+  const ko = language === "ko"
 
-  const formatCurrency = (value: number) => {
-    return formatCurrencyUtil(value, market, language as "ko" | "en")
-  }
-
-  const formatPercent = (value: number) => {
-    return `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`
-  }
-
-  // Season info based on market
-  const seasonInfo = getSeasonInfo(market)
-  const daysElapsed = getDaysElapsed(market)
-
-  // 총 자산 계산 (평가금액 + 예수금)
-  // US sends a trade-date total; summing settled cash alone drops sale proceeds still settling
-  const totalAssets = summary.real_trading.total_assets ||
-                      (summary.real_trading.total_eval_amount || 0) + (summary.real_trading.available_amount || 0)
-
-  // Season 시작 금액
-  const seasonStartAmount = seasonInfo.startAmount
-  const totalAssetsReturn = totalAssets > 0 ? ((totalAssets - seasonStartAmount) / seasonStartAmount) * 100 : 0
-
-  const isUSMarket = market === "US"
+  const formatCurrency = (value: number) => formatCurrencyUtil(value, market, language as "ko" | "en")
+  const formatPercent = (value: number) => `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`
   const toneOf = (v: number): Tone => (v > 0 ? "gain" : v < 0 ? "loss" : "neutral")
 
-  // 현금 비율 계산 (total_cash 사용: D+2 포함 총 현금, fallback으로 deposit)
-  const totalCash = summary.real_trading.total_cash || summary.real_trading.deposit || 0
-  const cashRatio = totalAssets > 0 ? (totalCash / totalAssets) * 100 : 0
-  const investmentRatio = 100 - cashRatio
+  const seasonInfo = getSeasonInfo(market)
+  const daysElapsed = getDaysElapsed(market)
+  const isUSMarket = market === "US"
 
   const rt = summary.real_trading
-  const accountMissing = !(rt.total_eval_amount || rt.available_amount || rt.total_cash || rt.deposit || rt.total_stocks)
-  const missingNote = language === "ko" ? "계좌 조회값 없음 · 다음 갱신 때 표시" : "No account snapshot yet · shown after next refresh"
-
-  const realMetrics: Metric[] = accountMissing ? [
-    { label: t("metrics.realTotalAssets"), description: t("metrics.assetsDesc"), value: "—",
-      change: `${t("metrics.startAmount")} ${formatCurrency(seasonStartAmount)}`, changeValue: missingNote, tone: "neutral" },
-    { label: t("metrics.realHoldingsProfit"), description: t("metrics.excludeRealized"), value: "—",
-      change: t("metrics.holdingsProfitDesc"), changeValue: missingNote, tone: "neutral" },
-    { label: t("metrics.cashAndStability"), description: t("metrics.cashStabilityDesc"), value: "—",
-      change: missingNote, tone: "neutral" },
-  ] : [
-    {
-      label: t("metrics.realTotalAssets"),
-      value: formatCurrency(totalAssets),
-      change: `${t("metrics.startAmount")} ${formatCurrency(seasonStartAmount)} (${formatPercent(totalAssetsReturn)})`,
-      // KR balance API never fills available_amount (ord_psbl_cash), so use total cash
-      changeValue: totalCash > 0
-        ? `${t("metrics.deposit")} ${formatCurrency(totalCash)} | ${summary.real_trading.total_stocks || 0}${t("metrics.stocks")}`
-        : `${t("metrics.fullyInvested")} | ${summary.real_trading.total_stocks || 0}${t("metrics.stocks")}`,
-      description: t("metrics.assetsDesc"),
-      tone: toneOf(totalAssetsReturn),
-    },
-    {
-      label: t("metrics.realHoldingsProfit"),
-      value: formatCurrency(summary.real_trading.total_profit_amount || 0),
-      change: formatPercent(summary.real_trading.total_profit_rate || 0),
-      changeValue: t("metrics.holdingsProfitDesc"),
-      description: t("metrics.excludeRealized"),
-      tone: toneOf(summary.real_trading.total_profit_amount || 0),
-    },
-    {
-      label: t("metrics.cashAndStability"),
-      value: formatCurrency(totalCash),
-      change: `${t("metrics.cashRatio")} ${cashRatio.toFixed(1)}%`,
-      changeValue: `${t("metrics.investmentRatio")} ${investmentRatio.toFixed(1)}% | ${summary.real_trading.total_stocks || 0}${t("metrics.stocks")}`,
-      description: t("metrics.cashStabilityDesc"),
-      tone: "neutral" as Tone,
-    },
-  ]
-
-  const simulatorMetrics: Metric[] = [
-    {
-      label: t("metrics.simSoldProfit"),
-      value: tradingHistoryCount > 0 ? formatPercent(tradingHistoryTotalProfit) : t("metrics.waitingSell"),
-      change: tradingHistoryCount > 0
-        ? `${tradingHistoryCount}${t("common.trades")} ${t("metrics.sold")}`
-        : t("metrics.onlyHolding"),
-      changeValue: tradingHistoryCount > 0
-        ? `${tradingHistoryWinCount}${t("metrics.wins")} ${tradingHistoryLossCount}${t("metrics.losses")} (${t("metrics.avgProfit")} ${formatPercent(tradingHistoryAvgProfit)})`
-        : t("metrics.updateOnSell"),
-      description: t("metrics.soldProfitDesc"),
-      tone: tradingHistoryCount === 0 ? ("neutral" as Tone) : toneOf(tradingHistoryTotalProfit),
-    },
-    {
-      label: t("metrics.simAvgHoldingDays"),
-      value: tradingHistoryCount > 0 ? `${Math.round(tradingHistoryAvgDays)}${t("common.days")}` : `-${t("common.days")}`,
-      change: tradingHistoryCount > 0
-        ? `${tradingHistoryCount}${t("metrics.soldBasis")}`
-        : t("metrics.waitingSell"),
-      changeValue: tradingHistoryCount > 0
-        ? `${t("metrics.winRate")} ${tradingHistoryWinRate.toFixed(0)}%`
-        : t("metrics.needStrategy"),
-      description: t("metrics.avgHoldingDesc"),
-      tone: "neutral" as Tone,
-    },
-    {
-      label: t("metrics.simCurrentProfit"),
-      value: formatPercent(summary.portfolio.total_profit || 0),
-      change: `${t("metrics.holding")} ${summary.portfolio.total_stocks || 0}${t("metrics.stocks")} (${t("metrics.avgProfit")} ${formatPercent(summary.portfolio.avg_profit_rate || 0)})`,
-      changeValue: `${t("metrics.slotUsage")} ${summary.portfolio.slot_usage}` +
-        (summary.portfolio.allocated_slots !== undefined &&
-        summary.portfolio.allocated_slots < (summary.portfolio.total_stocks || 0)
-          ? ` (${t("metrics.allocatedSlots")} ${summary.portfolio.allocated_slots.toFixed(2)})`
-          : ""),
-      description: t("metrics.currentProfitDesc"),
-      tone: toneOf(summary.portfolio.total_profit || 0),
-    },
-  ]
-
-  const realTitle = isUSMarket ? (language === "ko" ? "미국 실전투자" : "US Real Trading") : t("metrics.realTrading")
-
-  const section = (title: string, metrics: Metric[]) => (
-    <section className="space-y-2.5">
-      <div className="flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-4">
-        <h2 className="text-sm font-medium text-foreground">{title}</h2>
-        <span className="text-xs text-muted-foreground font-mono tabular-nums">
-          {seasonInfo.startDate.replace(/-/g, ".")} {t("metrics.started")} · {daysElapsed}{t("metrics.elapsed")}
-        </span>
-      </div>
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-        {metrics.map((metric, index) => (
-          <Card key={index} className="gap-0 py-0 rounded-lg shadow-none">
-            <CardContent className="p-4 sm:p-5 space-y-2.5 sm:space-y-3">
-              <div>
-                <span className="text-[13px] text-muted-foreground block">{metric.label}</span>
-                {metric.description && (
-                  <span className="text-xs text-muted-foreground/70">{metric.description}</span>
-                )}
-              </div>
-              <p className={`font-serif text-[1.75rem] sm:text-[2rem] leading-none tracking-tight tabular-nums ${TONE_CLASS[metric.tone]}`}>
-                {metric.value}
-              </p>
-              <div className="flex flex-col gap-0.5 text-xs tabular-nums">
-                <span className="text-foreground/80">{metric.change}</span>
-                {metric.changeValue && <span className="text-muted-foreground">{metric.changeValue}</span>}
-              </div>
-            </CardContent>
-          </Card>
-        ))}
-      </div>
-    </section>
+  const accountMissing = !(
+    rt.total_eval_amount ||
+    rt.available_amount ||
+    rt.total_cash ||
+    rt.deposit ||
+    rt.total_stocks
   )
 
+  const totalAssets =
+    rt.total_assets || (rt.total_eval_amount || 0) + (rt.available_amount || 0)
+  const seasonStartAmount = seasonInfo.startAmount
+  const totalAssetsReturn =
+    totalAssets > 0 ? ((totalAssets - seasonStartAmount) / seasonStartAmount) * 100 : 0
+  const totalCash = rt.total_cash || rt.deposit || 0
+  const cashRatio = totalAssets > 0 ? (totalCash / totalAssets) * 100 : 0
+
+  // Derive latest market pulse from current holdings or latest watchlist item
+  const latestPulseRaw =
+    holdings.find((h) => h.scenario?.market_pulse)?.scenario?.market_pulse ||
+    watchlist.find((w) => w.scenario?.market_pulse)?.scenario?.market_pulse ||
+    null
+  const latestPulse = formatRegimeLabel(latestPulseRaw)
+
+  const openStocks = summary.portfolio.total_stocks || 0
+  const allocatedSlots = summary.portfolio.allocated_slots
+  const unrealizedReturn = summary.portfolio.total_profit || 0
+  const avgUnrealized = summary.portfolio.avg_profit_rate || 0
+
+  const bestTriggerItem = triggerReliability?.best_trigger
+    ? triggerReliability.trigger_reliability.find(
+        (item) => item.trigger_type === triggerReliability.best_trigger
+      )
+    : undefined
+
   return (
-    <div className="space-y-6">
-      {section(realTitle.includes(seasonInfo.seasonName) ? realTitle : `${realTitle} (${seasonInfo.seasonName})`, realMetrics)}
-      {section(isUSMarket ? (language === "ko" ? "미국 시뮬레이터" : "US Simulator") : t("metrics.simulator"), simulatorMetrics)}
-    </div>
+    <section aria-label={ko ? "포트폴리오 핵심 지표" : "Portfolio Summary"} className="space-y-3">
+      {/* Compact Context & Status Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span className="font-medium text-foreground">
+            {isUSMarket ? (ko ? "미국 시뮬레이터" : "US Simulator") : t("metrics.simulator")}
+          </span>
+          <span className="font-mono tabular-nums">
+            {seasonInfo.seasonName} · {seasonInfo.startDate.replace(/-/g, ".")} · {daysElapsed}
+            {t("metrics.elapsed")}
+          </span>
+          {latestPulse && (
+            <span className="inline-flex items-center gap-1.5 text-foreground/80">
+              <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+              <span>{ko ? "시장 상태" : "Regime"}: {latestPulse}</span>
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          {accountMissing && (
+            <span className="text-[11px] text-muted-foreground">
+              {ko
+                ? `실전 계좌 (${seasonInfo.seasonName}): 스냅샷 대기 중`
+                : `Real account (${seasonInfo.seasonName}): awaiting snapshot`}
+            </span>
+          )}
+          {bestTriggerItem && onNavigateToInsights && (
+            <button
+              type="button"
+              onClick={onNavigateToInsights}
+              className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+            >
+              <Shield className="size-3" aria-hidden="true" />
+              <span>
+                {ko ? "최우수 트리거" : "Top trigger"}:{" "}
+                <span className="text-foreground font-medium">{bestTriggerItem.trigger_type}</span>{" "}
+                <span className="font-mono">({bestTriggerItem.grade})</span>
+              </span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Real Trading Strip (rendered only when live broker data is present) */}
+      {!accountMissing && (
+        <div className="rounded-lg border border-border/80 bg-card/40 grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-border/70">
+          <div className="px-4 py-3 space-y-1">
+            <p className="text-xs text-muted-foreground">{t("metrics.realTotalAssets")}</p>
+            <div className="flex items-baseline gap-2">
+              <p className={`font-mono tabular-nums text-xl font-semibold ${TONE_CLASS[toneOf(totalAssetsReturn)]}`}>
+                {formatCurrency(totalAssets)}
+              </p>
+              <span className={`font-mono tabular-nums text-xs ${TONE_CLASS[toneOf(totalAssetsReturn)]}`}>
+                {formatPercent(totalAssetsReturn)}
+              </span>
+            </div>
+            <p className="text-[11px] text-muted-foreground font-mono tabular-nums">
+              {t("metrics.startAmount")} {formatCurrency(seasonStartAmount)}
+            </p>
+          </div>
+          <div className="px-4 py-3 space-y-1">
+            <p className="text-xs text-muted-foreground">{t("metrics.realHoldingsProfit")}</p>
+            <div className="flex items-baseline gap-2">
+              <p className={`font-mono tabular-nums text-xl font-semibold ${TONE_CLASS[toneOf(rt.total_profit_amount || 0)]}`}>
+                {formatCurrency(rt.total_profit_amount || 0)}
+              </p>
+              <span className={`font-mono tabular-nums text-xs ${TONE_CLASS[toneOf(rt.total_profit_amount || 0)]}`}>
+                {formatPercent(rt.total_profit_rate || 0)}
+              </span>
+            </div>
+            <p className="text-[11px] text-muted-foreground">{t("metrics.excludeRealized")}</p>
+          </div>
+          <div className="px-4 py-3 space-y-1">
+            <p className="text-xs text-muted-foreground">{t("metrics.cashAndStability")}</p>
+            <div className="flex items-baseline gap-2">
+              <p className="font-mono tabular-nums text-xl font-semibold text-foreground">
+                {formatCurrency(totalCash)}
+              </p>
+              <span className="font-mono tabular-nums text-xs text-muted-foreground">
+                {cashRatio.toFixed(1)}% {ko ? "현금" : "cash"}
+              </span>
+            </div>
+            <p className="text-[11px] text-muted-foreground font-mono tabular-nums">
+              {rt.total_stocks || 0} {ko ? "종목 보유" : pluralize(rt.total_stocks || 0, "position")}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Primary Hairline-Divided Simulator KPI Ribbon */}
+      <div className="rounded-lg border border-border/80 bg-card/30 grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-border/70">
+        {/* 1. Open Positions / Slot Usage */}
+        <div className="px-4 py-3.5 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-muted-foreground">
+              {ko ? "보유 슬롯" : "Open Positions"}
+            </span>
+            <SlotExposureBar used={openStocks} total={10} />
+          </div>
+          <p className="font-mono tabular-nums text-2xl font-semibold tracking-tight text-foreground">
+            {summary.portfolio.slot_usage || `${openStocks}/10`}
+          </p>
+          <p className="text-xs text-muted-foreground font-mono tabular-nums">
+            {allocatedSlots !== undefined && allocatedSlots < openStocks
+              ? `${ko ? "실할당" : "Allocated"} ${allocatedSlots.toFixed(2)} ${ko ? "슬롯" : "slots"}`
+              : `${ko ? `${openStocks}종목 보유 중` : `${pluralize(openStocks, "active holding")}`}`}
+          </p>
+        </div>
+
+        {/* 2. Unrealized Return */}
+        <div className="px-4 py-3.5 space-y-1.5">
+          <span className="text-xs text-muted-foreground block">
+            {ko ? "보유 평가 수익률" : "Unrealized Return"}
+          </span>
+          <p className={`font-mono tabular-nums text-2xl font-semibold tracking-tight ${TONE_CLASS[toneOf(unrealizedReturn)]}`}>
+            {formatPercent(unrealizedReturn)}
+          </p>
+          <p className="text-xs text-muted-foreground font-mono tabular-nums">
+            {ko ? "종목 평균" : "Avg position"} {formatPercent(avgUnrealized)}
+          </p>
+        </div>
+
+        {/* 3. Realized Return */}
+        <div className="px-4 py-3.5 space-y-1.5">
+          <span className="text-xs text-muted-foreground block">
+            {ko ? "실현 수익 (매도 합산)" : "Realized Return (Sold)"}
+          </span>
+          <p
+            className={`font-mono tabular-nums text-2xl font-semibold tracking-tight ${
+              tradingHistoryCount === 0
+                ? "text-foreground"
+                : TONE_CLASS[toneOf(tradingHistoryTotalProfit)]
+            }`}
+          >
+            {tradingHistoryCount > 0 ? formatPercent(tradingHistoryTotalProfit) : "—"}
+          </p>
+          <p className="text-xs text-muted-foreground font-mono tabular-nums">
+            {tradingHistoryCount > 0
+              ? `${tradingHistoryWinCount}W · ${tradingHistoryLossCount}L (${ko ? "평균" : "avg"} ${formatPercent(tradingHistoryAvgProfit)})`
+              : t("metrics.onlyHolding")}
+          </p>
+        </div>
+
+        {/* 4. Win Rate & Avg Holding */}
+        <div className="px-4 py-3.5 space-y-1.5">
+          <span className="text-xs text-muted-foreground block">
+            {ko ? "승률 · 평균 보유일" : "Win Rate · Avg Hold"}
+          </span>
+          <p className="font-mono tabular-nums text-2xl font-semibold tracking-tight text-foreground">
+            {tradingHistoryCount > 0 ? `${tradingHistoryWinRate.toFixed(0)}%` : "—"}
+            <span className="ml-2 text-base font-normal text-muted-foreground">
+              {tradingHistoryCount > 0 ? `${Math.round(tradingHistoryAvgDays)}${t("common.days")}` : ""}
+            </span>
+          </p>
+          <p className="text-xs text-muted-foreground font-mono tabular-nums">
+            {tradingHistoryCount > 0
+              ? `${ko ? `${tradingHistoryCount}건 청산` : pluralize(tradingHistoryCount, "closed trade")}`
+              : t("metrics.updateOnSell")}
+          </p>
+        </div>
+      </div>
+    </section>
   )
 }

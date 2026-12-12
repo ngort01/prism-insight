@@ -13,15 +13,30 @@ import {
 } from "@/components/ui/tooltip"
 import type { Market } from "@/types/dashboard"
 
+export type DashboardTab = "dashboard" | "ai-decisions" | "trading" | "watchlist" | "insights" | "stance"
+
 interface DashboardHeaderProps {
-  activeTab: "dashboard" | "ai-decisions" | "trading" | "watchlist" | "insights" | "stance"
-  onTabChange: (tab: "dashboard" | "ai-decisions" | "trading" | "watchlist" | "insights" | "stance") => void
+  activeTab: DashboardTab
+  onTabChange: (tab: DashboardTab) => void
   lastUpdated?: string
   market?: Market
   onMarketChange?: (market: Market) => void
+  counts?: {
+    holdings?: number
+    watchlist?: number
+    trades?: number
+    aiDecisions?: number
+  }
 }
 
-export function DashboardHeader({ activeTab, onTabChange, lastUpdated, market = DEFAULT_MARKET, onMarketChange }: DashboardHeaderProps) {
+export function DashboardHeader({
+  activeTab,
+  onTabChange,
+  lastUpdated,
+  market = DEFAULT_MARKET,
+  onMarketChange,
+  counts,
+}: DashboardHeaderProps) {
   const { theme, setTheme } = useTheme()
   const { t } = useLanguage()
 
@@ -32,22 +47,21 @@ export function DashboardHeader({ activeTab, onTabChange, lastUpdated, market = 
       const date = new Date(lastUpdated)
       if (isNaN(date.getTime())) return t("header.realtimeUpdate")
       return date.toLocaleString("en-US", {
-        month: 'long',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit'
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
       })
     } catch {
       return t("header.realtimeUpdate")
     }
   }
 
-  type Tab = DashboardHeaderProps["activeTab"]
-  const tabs: { id: Tab; label: string }[] = [
-    { id: "dashboard", label: t("header.dashboard") },
-    { id: "ai-decisions", label: t("header.aiDecisions") },
-    { id: "trading", label: t("header.trading") },
-    { id: "watchlist", label: t("header.watchlist") },
+  const tabs: { id: DashboardTab; label: string; count?: number }[] = [
+    { id: "dashboard", label: t("header.dashboard"), count: counts?.holdings },
+    { id: "watchlist", label: t("header.watchlist"), count: counts?.watchlist },
+    { id: "ai-decisions", label: t("header.aiDecisions"), count: counts?.aiDecisions },
+    { id: "trading", label: t("header.trading"), count: counts?.trades },
     { id: "insights", label: t("header.insights") },
     { id: "stance", label: "Stance" },
   ]
@@ -56,43 +70,32 @@ export function DashboardHeader({ activeTab, onTabChange, lastUpdated, market = 
   const showMarketSelector = Boolean(onMarketChange && markets.length > 1)
 
   return (
-    <header className="sticky top-0 z-50 w-full border-b border-border bg-background/85 backdrop-blur supports-[backdrop-filter]:bg-background/70">
+    <header className="sticky top-0 z-40 w-full border-b border-border/80 bg-background/90 backdrop-blur-md supports-[backdrop-filter]:bg-background/75">
       <div className="container mx-auto px-4 max-w-[1600px]">
-        <div className="flex h-14 items-center gap-4">
+        <div className="flex h-12 items-center gap-4">
           {/* Logo */}
           <div className="flex items-center gap-2.5 min-w-0">
-            <img src="/prism-logo.png" alt="" className="h-6 sm:h-7 w-auto shrink-0" />
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h1 className="text-[15px] font-semibold tracking-tight whitespace-nowrap">PRISM-INSIGHT</h1>
-                <TooltipProvider>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <span className="hidden sm:inline px-1.5 py-px text-[10px] font-medium rounded border border-border text-muted-foreground cursor-help">
-                        {t("header.openSource")}
-                      </span>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      <p className="text-xs">{t("header.tooltip.openSource")}</p>
-                    </TooltipContent>
-                  </Tooltip>
-                </TooltipProvider>
-              </div>
-              <p className="text-[11px] text-muted-foreground truncate">
-                {t("header.updated")} <span className="font-mono tabular-nums">{formatLastUpdated()}</span>
-              </p>
+            <img src="/prism-logo.png" alt="" className="h-5 sm:h-6 w-auto shrink-0" />
+            <div className="flex items-baseline gap-2.5 min-w-0">
+              <h1 className="text-sm font-semibold tracking-tight whitespace-nowrap text-foreground">
+                PRISM-INSIGHT
+              </h1>
+              <span className="hidden md:inline text-[11px] text-muted-foreground font-mono tabular-nums truncate">
+                {t("header.updated")} {formatLastUpdated()}
+              </span>
             </div>
           </div>
 
-          {/* Market Selector (shown automatically when 2+ markets are enabled) */}
+          {/* Market Selector */}
           {showMarketSelector && (
-            <div className="hidden sm:flex items-center rounded-lg border border-border p-0.5 gap-0.5">
+            <div className="hidden sm:flex items-center rounded-md border border-border p-0.5 gap-0.5">
               {markets.map((m) => (
                 <button
                   key={m.id}
+                  type="button"
                   onClick={() => onMarketChange!(m.id)}
                   aria-pressed={market === m.id}
-                  className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-sm transition-colors ${
+                  className={`px-2.5 py-0.5 rounded text-xs transition-colors ${
                     market === m.id
                       ? "bg-secondary text-foreground font-medium"
                       : "text-muted-foreground hover:text-foreground"
@@ -105,13 +108,21 @@ export function DashboardHeader({ activeTab, onTabChange, lastUpdated, market = 
           )}
 
           {/* Utility Buttons */}
-          <div className="ml-auto flex items-center gap-0.5">
+          <div className="ml-auto flex items-center gap-1">
+            <span className="md:hidden text-[11px] text-muted-foreground font-mono tabular-nums mr-1">
+              {formatLastUpdated()}
+            </span>
             <TooltipProvider>
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Button variant="ghost" size="icon" asChild className="h-8 w-8 text-muted-foreground hover:text-foreground">
-                    <a href="https://github.com/dragon1086/prism-insight" target="_blank" rel="noopener noreferrer" aria-label="GitHub Repository">
-                      <Github className="h-4 w-4" />
+                  <Button variant="ghost" size="icon" asChild className="h-7 w-7 text-muted-foreground hover:text-foreground">
+                    <a
+                      href="https://github.com/dragon1086/prism-insight"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label="GitHub Repository"
+                    >
+                      <Github className="h-3.5 w-3.5" />
                     </a>
                   </Button>
                 </TooltipTrigger>
@@ -125,10 +136,11 @@ export function DashboardHeader({ activeTab, onTabChange, lastUpdated, market = 
               variant="ghost"
               size="icon"
               onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-              className="h-8 w-8 text-muted-foreground hover:text-foreground"
+              className="h-7 w-7 text-muted-foreground hover:text-foreground"
+              aria-label={t("header.tooltip.theme")}
             >
-              <Sun className="h-4 w-4 rotate-0 scale-100 transition-all dark:-rotate-90 dark:scale-0" />
-              <Moon className="absolute h-4 w-4 rotate-90 scale-0 transition-all dark:rotate-0 dark:scale-100" />
+              <Sun className="h-3.5 w-3.5 rotate-0 scale-100 transition-all dark:-rotate-90 dark:scale-0" />
+              <Moon className="absolute h-3.5 w-3.5 rotate-90 scale-0 transition-all dark:rotate-0 dark:scale-100" />
               <span className="sr-only">{t("header.tooltip.theme")}</span>
             </Button>
           </div>
@@ -137,13 +149,14 @@ export function DashboardHeader({ activeTab, onTabChange, lastUpdated, market = 
         {/* Mobile Market Selector */}
         {showMarketSelector && (
           <div className="sm:hidden flex items-center gap-2 pb-2">
-            <div className="flex flex-1 rounded-lg border border-border p-0.5 gap-0.5">
+            <div className="flex flex-1 rounded-md border border-border p-0.5 gap-0.5">
               {markets.map((m) => (
                 <button
                   key={m.id}
+                  type="button"
                   onClick={() => onMarketChange!(m.id)}
                   aria-pressed={market === m.id}
-                  className={`flex-1 px-3 py-1.5 rounded-md text-sm transition-colors ${
+                  className={`flex-1 px-2.5 py-1 rounded text-xs transition-colors ${
                     market === m.id ? "bg-secondary text-foreground font-medium" : "text-muted-foreground"
                   }`}
                 >
@@ -156,20 +169,33 @@ export function DashboardHeader({ activeTab, onTabChange, lastUpdated, market = 
 
         {/* Navigation Tabs */}
         <nav className="-mb-px flex items-center gap-1 overflow-x-auto [scrollbar-width:none]" aria-label="Tabs">
-          {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => onTabChange(tab.id)}
-              aria-current={activeTab === tab.id ? "page" : undefined}
-              className={`whitespace-nowrap px-3 py-2.5 text-sm border-b-2 transition-colors ${
-                activeTab === tab.id
-                  ? "border-foreground text-foreground font-medium"
-                  : "border-transparent text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+          {tabs.map((tab) => {
+            const isActive = activeTab === tab.id
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => onTabChange(tab.id)}
+                aria-current={isActive ? "page" : undefined}
+                className={`inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-2 text-[13px] border-b-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring ${
+                  isActive
+                    ? "border-foreground text-foreground font-medium"
+                    : "border-transparent text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <span>{tab.label}</span>
+                {tab.count !== undefined && tab.count > 0 && (
+                  <span
+                    className={`font-mono tabular-nums text-[11px] rounded px-1 py-0.5 leading-none ${
+                      isActive ? "bg-secondary text-foreground" : "text-muted-foreground"
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                )}
+              </button>
+            )
+          })}
         </nav>
       </div>
     </header>

@@ -4,7 +4,6 @@ import { FormEvent, useEffect, useState } from "react"
 import { Check, ChevronDown, Copy, KeyRound, Loader2 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -85,15 +84,15 @@ export function StanceRegistrationCard({ ko }: { ko: boolean }) {
 
   if (registration) {
     return (
-      <Card className="gap-0 py-0 rounded-lg shadow-none">
-        <CardHeader className="px-5 pt-4 pb-3 border-b">
-          <CardTitle className="flex items-center gap-2 text-sm font-medium">
-            <KeyRound className="h-4 w-4 text-success" aria-hidden="true" />
-            {ko ? "전략 등록 완료" : "Strategy registered"}
-            <Badge variant="outline" className="ml-auto font-mono text-[11px] font-normal text-muted-foreground">{registration.strategy}</Badge>
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="p-4 sm:p-5 space-y-5">
+      <section className="rounded-lg border border-border/80 bg-card/30 overflow-hidden">
+        <div className="px-4 py-3 border-b border-border/70 flex items-center gap-2 text-sm font-semibold">
+          <KeyRound className="size-4 text-success" aria-hidden="true" />
+          <span>{ko ? "전략 등록 완료" : "Strategy registered"}</span>
+          <Badge variant="outline" className="ml-auto font-mono text-[11px] font-normal text-muted-foreground">
+            {registration.strategy}
+          </Badge>
+        </div>
+        <div className="p-4 sm:p-5 space-y-5">
           <div>
             <Label>{ko ? "연결용 비밀키 · 지금 한 번만 표시" : "Secret connection key · shown once"}</Label>
             <div className="mt-2 flex gap-2">
@@ -122,38 +121,40 @@ export function StanceRegistrationCard({ ko }: { ko: boolean }) {
   -H "Content-Type: application/json" \\
   -d '{"protocol":"stance/1","seq":1,"kind":"hold","reason":"no signal"}'`}
           </pre>
-        </CardContent>
-      </Card>
+        </div>
+      </section>
     )
   }
 
   return (
     <Collapsible open={manualOpen} onOpenChange={setManualOpen}>
-      <Card className="gap-0 py-0 rounded-lg shadow-none">
+      <section className="rounded-lg border border-border/80 bg-card/30 overflow-hidden">
         <CollapsibleTrigger asChild>
           <button
             type="button"
-            className="flex w-full items-center justify-between gap-4 rounded-lg px-5 py-4 text-left transition-colors hover:bg-muted/40"
+            className="flex w-full items-center justify-between gap-4 px-4 py-3.5 text-left transition-colors hover:bg-muted/40"
           >
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
+              <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-foreground">
                 {ko ? "AI 없이 직접 등록하기" : "Register without an AI"}
-                <Badge variant="outline" className="text-[10px] font-normal text-muted-foreground">{ko ? "선택" : "Optional"}</Badge>
+                <Badge variant="outline" className="text-[10px] font-normal text-muted-foreground">
+                  {ko ? "선택" : "Optional"}
+                </Badge>
               </div>
-              <p className="mt-1 text-xs text-muted-foreground">
+              <p className="mt-0.5 text-xs text-muted-foreground">
                 {ko
                   ? "직접 코드를 연결할 개발자용 등록 양식"
                   : "Manual registration for developers integrating the code themselves"}
               </p>
             </div>
             <ChevronDown
-              className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform ${manualOpen ? "rotate-180" : ""}`}
+              className={`size-4 shrink-0 text-muted-foreground transition-transform ${manualOpen ? "rotate-180" : ""}`}
               aria-hidden="true"
             />
           </button>
         </CollapsibleTrigger>
         <CollapsibleContent>
-          <CardContent className="border-t p-4 sm:p-5">
+          <div className="border-t border-border/70 p-4 sm:p-5">
         <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-2">
             <Label htmlFor="stance-strategy">{ko ? "전략 주소용 ID (영문)" : "Strategy ID for URLs"}</Label>
@@ -191,9 +192,9 @@ export function StanceRegistrationCard({ ko }: { ko: boolean }) {
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-2">
-              <Label>{ko ? "시장" : "Market"}</Label>
+              <Label htmlFor="stance-market">{ko ? "시장" : "Market"}</Label>
               <Select value={market} onValueChange={setMarket}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectTrigger id="stance-market"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="KRX">KRX</SelectItem>
                   <SelectItem value="US">US</SelectItem>
@@ -202,9 +203,9 @@ export function StanceRegistrationCard({ ko }: { ko: boolean }) {
               </Select>
             </div>
             <div className="space-y-2">
-              <Label>{ko ? "투자 판단 빈도" : "Decision frequency"}</Label>
+              <Label htmlFor="stance-cadence">{ko ? "투자 판단 빈도" : "Decision frequency"}</Label>
               <Select value={cadence} onValueChange={setCadence}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectTrigger id="stance-cadence"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="daily">{ko ? "매일" : "Daily"}</SelectItem>
                   <SelectItem value="weekly">{ko ? "매주" : "Weekly"}</SelectItem>
@@ -215,11 +216,11 @@ export function StanceRegistrationCard({ ko }: { ko: boolean }) {
             </div>
           </div>
 
-          <details className="sm:col-span-2 rounded-md border">
-            <summary className="cursor-pointer px-4 py-3 text-sm font-medium">
+          <details className="sm:col-span-2 border-t border-border/60 pt-3">
+            <summary className="cursor-pointer py-1.5 text-xs font-medium text-foreground">
               {ko ? "선택사항 · 전략을 소개하고 링크 알리기" : "Optional · Introduce and link your strategy"}
             </summary>
-            <div className="grid gap-4 border-t p-4 sm:grid-cols-2">
+            <div className="grid gap-4 pt-3 sm:grid-cols-2">
               <div className="space-y-2">
                 <Label htmlFor="stance-owner">{ko ? "운영자·팀 이름" : "Operator or team"}</Label>
                 <Input id="stance-owner" value={ownerName} onChange={(event) => setOwnerName(event.target.value)} maxLength={100} />
@@ -262,9 +263,9 @@ export function StanceRegistrationCard({ ko }: { ko: boolean }) {
             </Button>
           </div>
         </form>
-          </CardContent>
+          </div>
         </CollapsibleContent>
-      </Card>
+      </section>
     </Collapsible>
   )
 }

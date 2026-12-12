@@ -4,28 +4,32 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
+  color-scheme: light;
+  --scrollbar-track: #f4f4f5;
+  --scrollbar-thumb: #a1a1aa;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
   /* Neutral base (Geist-style): color is reserved for gains, losses and the PRISM series */
   --background: oklch(0.985 0 0);
-  --foreground: oklch(0.205 0 0);
+  --foreground: oklch(0.185 0 0);
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.205 0 0);
+  --card-foreground: oklch(0.185 0 0);
   --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.205 0 0);
-  --primary: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.185 0 0);
+  --primary: oklch(0.185 0 0);
   --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.96 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.96 0 0);
-  --muted-foreground: oklch(0.5 0 0);
-  --accent: oklch(0.955 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --success: oklch(0.58 0.15 150);
+  --secondary: oklch(0.955 0 0);
+  --secondary-foreground: oklch(0.185 0 0);
+  --muted: oklch(0.955 0 0);
+  --muted-foreground: oklch(0.46 0 0);
+  --accent: oklch(0.945 0 0);
+  --accent-foreground: oklch(0.185 0 0);
+  --success: oklch(0.54 0.16 150);
   --success-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.58 0.21 27);
+  --destructive: oklch(0.55 0.21 27);
   --destructive-foreground: oklch(0.985 0 0);
-  --border: oklch(0.915 0 0);
-  --input: oklch(0.915 0 0);
-  --ring: oklch(0.708 0 0);
+  --border: oklch(0.89 0 0);
+  --input: oklch(0.89 0 0);
+  --ring: oklch(0.65 0 0);
   --chart-1: oklch(0.55 0.2 258);
   --chart-2: oklch(0.58 0.15 150);
   --chart-3: oklch(0.6 0 0);
@@ -43,27 +47,30 @@
 }
 
 .dark {
-  --background: oklch(0.13 0 0);
-  --foreground: oklch(0.97 0 0);
-  --card: oklch(0.165 0 0);
-  --card-foreground: oklch(0.97 0 0);
-  --popover: oklch(0.185 0 0);
-  --popover-foreground: oklch(0.97 0 0);
-  --primary: oklch(0.97 0 0);
-  --primary-foreground: oklch(0.165 0 0);
-  --secondary: oklch(0.22 0 0);
-  --secondary-foreground: oklch(0.97 0 0);
-  --muted: oklch(0.22 0 0);
-  --muted-foreground: oklch(0.68 0 0);
-  --accent: oklch(0.235 0 0);
-  --accent-foreground: oklch(0.97 0 0);
+  color-scheme: dark;
+  --scrollbar-track: #141416;
+  --scrollbar-thumb: #3f3f46;
+  --background: oklch(0.125 0 0);
+  --foreground: oklch(0.965 0 0);
+  --card: oklch(0.155 0 0);
+  --card-foreground: oklch(0.965 0 0);
+  --popover: oklch(0.175 0 0);
+  --popover-foreground: oklch(0.965 0 0);
+  --primary: oklch(0.965 0 0);
+  --primary-foreground: oklch(0.155 0 0);
+  --secondary: oklch(0.215 0 0);
+  --secondary-foreground: oklch(0.965 0 0);
+  --muted: oklch(0.205 0 0);
+  --muted-foreground: oklch(0.66 0 0);
+  --accent: oklch(0.225 0 0);
+  --accent-foreground: oklch(0.965 0 0);
   --success: oklch(0.74 0.17 152);
-  --success-foreground: oklch(0.165 0 0);
+  --success-foreground: oklch(0.155 0 0);
   --destructive: oklch(0.7 0.19 25);
-  --destructive-foreground: oklch(0.97 0 0);
-  --border: oklch(0.26 0 0);
-  --input: oklch(0.28 0 0);
-  --ring: oklch(0.55 0 0);
+  --destructive-foreground: oklch(0.965 0 0);
+  --border: oklch(0.25 0 0);
+  --input: oklch(0.27 0 0);
+  --ring: oklch(0.58 0 0);
   --chart-1: oklch(0.72 0.15 250);
   --chart-2: oklch(0.74 0.17 152);
   --chart-3: oklch(0.62 0 0);
@@ -83,7 +90,6 @@
   /* Hangul falls back to the platform font; Geist has no Korean glyphs */
   --font-sans: var(--font-geist), "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, "SFMono-Regular", monospace;
-  --font-serif: var(--font-hedvig), Georgia, "Apple SD Gothic Neo", serif;
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -130,5 +136,19 @@
   }
   body {
     @apply bg-background text-foreground;
+  }
+}
+
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
   }
 }

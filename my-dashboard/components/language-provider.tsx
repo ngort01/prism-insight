@@ -112,7 +112,7 @@ const translations: Record<string, string> = {
   "common.krw": "₩",
   "common.percent": "%",
   "common.days": "d",
-  "common.trades": "trades",
+  "common.trades": " trades",
   "common.shares": " shares",
   "common.other": "Others",
   "common.unclassified": "Unclassified",
@@ -222,10 +222,10 @@ const translations: Record<string, string> = {
   "aiDecisions.stocksCount": " stocks",
   "aiDecisions.cumulativeBasis": "Cumulative basis",
   "aiDecisions.analysisCount": " analyses",
-  "aiDecisions.holdMaintain": "Hold Maintain",
+  "aiDecisions.holdMaintain": "Hold",
   "aiDecisions.analysisTime": "Analysis time",
   "aiDecisions.analysisPricePoint": "Analysis price point",
-  "aiDecisions.aiJudgementBasis": "AI Judgement Basis",
+  "aiDecisions.aiJudgementBasis": "Decision Rationale",
   "aiDecisions.analysisSummary": "Analysis Summary",
   "aiDecisions.marketImpact": "Market Impact",
   "aiDecisions.timeFactor2": "Time Factor",
@@ -478,7 +478,7 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
   const language: Language = "en"
 
   const t = (key: string): string => {
-    return translations[key] || key
+    return translations[key] ?? key
   }
 
   return (

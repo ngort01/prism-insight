@@ -1,12 +1,15 @@
 "use client"
 
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { Badge } from "@/components/ui/badge"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { HelpCircle } from "lucide-react"
-import type { Trade, Summary, PrismPerformance, MarketCondition, Market } from "@/types/dashboard"
+import { useMemo, useState, type ReactNode } from "react"
+import { ArrowDown, ArrowUp, ArrowUpDown, Check, AlertTriangle, ChevronRight, HelpCircle, Search } from "lucide-react"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet"
+import { Button } from "@/components/ui/button"
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { useLanguage } from "@/components/language-provider"
 import { formatCurrency as formatCurrencyUtil } from "@/lib/currency"
+import { formatKeyLevelLabel, formatPeriodLabel, formatRegimeLabel, pluralize } from "@/lib/stock-helpers"
+import type { Trade, Summary, PrismPerformance, MarketCondition, Market } from "@/types/dashboard"
 
 interface TradingHistoryPageProps {
   history: Trade[]
@@ -16,693 +19,1129 @@ interface TradingHistoryPageProps {
   market?: Market
 }
 
-export function TradingHistoryPage({ history, summary, prismPerformance = [], marketCondition = [], market = "KR" }: TradingHistoryPageProps) {
+type OutcomeFilter = "all" | "win" | "loss"
+type SortKey = "ticker" | "profitRate" | "buyPrice" | "sellPrice" | "holdingDays" | "sellDate"
+type HelpLine = [string, string]
+
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" })
+const AMBER = "text-amber-600 dark:text-amber-400"
+
+export function TradingHistoryPage({
+  history,
+  summary,
+  prismPerformance = [],
+  marketCondition = [],
+  market = "KR",
+}: TradingHistoryPageProps) {
   const { t, language } = useLanguage()
+  const ko = language === "ko"
 
-  const formatCurrency = (value: number) => {
-    return formatCurrencyUtil(value, market, language as "ko" | "en")
-  }
+  const [searchQuery, setSearchQuery] = useState("")
+  const [outcomeFilter, setOutcomeFilter] = useState<OutcomeFilter>("all")
+  const [sortKey, setSortKey] = useState<SortKey>("sellDate")
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc")
+  const [sortAnnouncement, setSortAnnouncement] = useState("")
+  const [selectedTrade, setSelectedTrade] = useState<Trade | null>(null)
 
-  const formatPercent = (value: number) => {
-    return `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`
-  }
+  const formatCurrency = (value: number) =>
+    formatCurrencyUtil(value, market, language as "ko" | "en")
+
+  const formatPercent = (value: number) =>
+    `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`
 
   const formatDate = (dateString: string) => {
     const date = new Date(dateString)
-    return date.toLocaleDateString(language === "ko" ? "ko-KR" : "en-US", {
+    if (isNaN(date.getTime())) return dateString
+    return date.toLocaleDateString(ko ? "ko-KR" : "en-US", {
       year: "numeric",
-      month: "long",
-      day: "numeric"
+      month: "short",
+      day: "numeric",
     })
   }
 
-  const { total_trades, win_rate, avg_profit_rate, avg_holding_days } = summary.trading
-
-  // 최고/최저 수익 종목
-  const bestTrade = history.reduce((best, trade) => 
-    (trade.profit_rate > best.profit_rate) ? trade : best
-  , history[0] || { profit_rate: 0 })
-  
-  const worstTrade = history.reduce((worst, trade) => 
-    (trade.profit_rate < worst.profit_rate) ? trade : worst
-  , history[0] || { profit_rate: 0 })
-
-  // 섹터별 수익률 (scenario.sector 활용)
-  const sectorPerformance = history.reduce((acc, trade) => {
-    const sector = trade.scenario?.sector || t("common.other")
-    if (!acc[sector]) {
-      acc[sector] = { total: 0, count: 0, avgProfit: 0 }
-    }
-    acc[sector].total += trade.profit_rate
-    acc[sector].count += 1
-    acc[sector].avgProfit = acc[sector].total / acc[sector].count
-    return acc
-  }, {} as Record<string, { total: number; count: number; avgProfit: number }>)
-
-  const sortedSectors = Object.entries(sectorPerformance)
-    .sort(([, a], [, b]) => b.avgProfit - a.avgProfit)
-    .slice(0, 3)
-
-  // 투자기간별 수익률 (수익/손실 분리)
-  const periodPerformance = history.reduce((acc, trade) => {
-    const period = trade.scenario?.investment_period || t("common.unclassified")
-    if (!acc[period]) {
-      acc[period] = {
-        total: 0, count: 0, avgProfit: 0,
-        winTotal: 0, winCount: 0, avgWin: 0,
-        lossTotal: 0, lossCount: 0, avgLoss: 0
-      }
-    }
-    acc[period].total += trade.profit_rate
-    acc[period].count += 1
-    acc[period].avgProfit = acc[period].total / acc[period].count
-
-    if (trade.profit_rate >= 0) {
-      acc[period].winTotal += trade.profit_rate
-      acc[period].winCount += 1
-      acc[period].avgWin = acc[period].winTotal / acc[period].winCount
-    } else {
-      acc[period].lossTotal += trade.profit_rate
-      acc[period].lossCount += 1
-      acc[period].avgLoss = acc[period].lossTotal / acc[period].lossCount
-    }
-    return acc
-  }, {} as Record<string, {
-    total: number; count: number; avgProfit: number;
-    winTotal: number; winCount: number; avgWin: number;
-    lossTotal: number; lossCount: number; avgLoss: number;
-  }>)
-
-  // 수익 거래와 손실 거래 분리
-  const winningTrades = history.filter(t => t.profit_rate >= 0)
-  const losingTrades = history.filter(t => t.profit_rate < 0)
-
-  // 평균 수익률 (수익 거래만)
-  const avgWinRate = winningTrades.length > 0
-    ? winningTrades.reduce((sum, t) => sum + t.profit_rate, 0) / winningTrades.length
-    : 0
-
-  // 평균 손실률 (손실 거래만)
-  const avgLossRate = losingTrades.length > 0
-    ? losingTrades.reduce((sum, t) => sum + t.profit_rate, 0) / losingTrades.length
-    : 0
-
-  // Profit Factor (총 수익 / 총 손실의 절대값)
-  const totalProfit = winningTrades.reduce((sum, t) => sum + t.profit_rate, 0)
-  const totalLoss = Math.abs(losingTrades.reduce((sum, t) => sum + t.profit_rate, 0))
-  const profitFactor = totalLoss > 0 ? totalProfit / totalLoss : totalProfit > 0 ? Infinity : 0
-
-  // 손익비 (Risk/Reward Ratio) - 평균 수익 / 평균 손실의 절대값
-  const riskRewardRatio = Math.abs(avgLossRate) > 0 ? avgWinRate / Math.abs(avgLossRate) : avgWinRate > 0 ? Infinity : 0
-
-  // 최대 연속 승/패 계산
-  let maxConsecutiveWins = 0
-  let maxConsecutiveLosses = 0
-  let currentWinStreak = 0
-  let currentLossStreak = 0
-
-  // 날짜순 정렬
-  const sortedHistory = [...history].sort((a, b) =>
-    new Date(a.sell_date).getTime() - new Date(b.sell_date).getTime()
-  )
-
-  sortedHistory.forEach(trade => {
-    if (trade.profit_rate >= 0) {
-      currentWinStreak++
-      currentLossStreak = 0
-      maxConsecutiveWins = Math.max(maxConsecutiveWins, currentWinStreak)
-    } else {
-      currentLossStreak++
-      currentWinStreak = 0
-      maxConsecutiveLosses = Math.max(maxConsecutiveLosses, currentLossStreak)
-    }
-  })
-
-  // MDD (Maximum Drawdown) 계산
-  const calculateMDD = (performances: PrismPerformance[]): number => {
-    if (performances.length === 0) return 0
-
-    let maxReturn = -Infinity
-    let maxDrawdown = 0
-
-    for (const perf of performances) {
-      const currentReturn = perf.prism_simulator_return
-      if (currentReturn > maxReturn) {
-        maxReturn = currentReturn
-      }
-      const drawdown = maxReturn - currentReturn
-      if (drawdown > maxDrawdown) {
-        maxDrawdown = drawdown
-      }
-    }
-
-    return maxDrawdown
+  const formatShortDate = (dateString: string) => {
+    const date = new Date(dateString)
+    if (isNaN(date.getTime())) return dateString
+    return date.toLocaleDateString(ko ? "ko-KR" : "en-US", {
+      month: "short",
+      day: "numeric",
+    })
   }
 
-  const prismMDD = calculateMDD(prismPerformance)
+  const { total_trades, win_rate, avg_holding_days } = summary.trading
 
-  // 알파, 베타, 샤프 비율 계산
-  const calculateRiskMetrics = () => {
-    if (prismPerformance.length < 2 || marketCondition.length < 2) {
-      return { alpha: 0, beta: 0, sharpeRatio: 0, informationRatio: 0 }
+  const bestTrade = useMemo(
+    () =>
+      history.reduce(
+        (best, trade) => (trade.profit_rate > best.profit_rate ? trade : best),
+        history[0]
+      ),
+    [history]
+  )
+
+  const worstTrade = useMemo(
+    () =>
+      history.reduce(
+        (worst, trade) => (trade.profit_rate < worst.profit_rate ? trade : worst),
+        history[0]
+      ),
+    [history]
+  )
+
+  const sectorPerformance = useMemo(() => {
+    const acc: Record<string, { total: number; count: number; avgProfit: number }> = {}
+    for (const trade of history) {
+      const sector = trade.scenario?.sector || t("common.other")
+      if (!acc[sector]) acc[sector] = { total: 0, count: 0, avgProfit: 0 }
+      acc[sector].total += trade.profit_rate
+      acc[sector].count += 1
+      acc[sector].avgProfit = acc[sector].total / acc[sector].count
     }
+    return Object.entries(acc)
+      .sort(([, a], [, b]) => b.avgProfit - a.avgProfit)
+      .slice(0, 3)
+  }, [history, t])
 
-    // Season2 시작일 기준 필터링
-    const season2StartDate = '2025-09-29'
+  const periodPerformance = useMemo(() => {
+    const acc: Record<
+      string,
+      {
+        total: number
+        count: number
+        avgProfit: number
+        winTotal: number
+        winCount: number
+        avgWin: number
+        lossTotal: number
+        lossCount: number
+        avgLoss: number
+      }
+    > = {}
+    for (const trade of history) {
+      const period = trade.scenario?.investment_period || t("common.unclassified")
+      if (!acc[period]) {
+        acc[period] = {
+          total: 0,
+          count: 0,
+          avgProfit: 0,
+          winTotal: 0,
+          winCount: 0,
+          avgWin: 0,
+          lossTotal: 0,
+          lossCount: 0,
+          avgLoss: 0,
+        }
+      }
+      acc[period].total += trade.profit_rate
+      acc[period].count += 1
+      acc[period].avgProfit = acc[period].total / acc[period].count
+      if (trade.profit_rate >= 0) {
+        acc[period].winTotal += trade.profit_rate
+        acc[period].winCount += 1
+        acc[period].avgWin = acc[period].winTotal / acc[period].winCount
+      } else {
+        acc[period].lossTotal += trade.profit_rate
+        acc[period].lossCount += 1
+        acc[period].avgLoss = acc[period].lossTotal / acc[period].lossCount
+      }
+    }
+    return Object.entries(acc)
+  }, [history, t])
+
+  const winningTrades = history.filter((tr) => tr.profit_rate >= 0)
+  const losingTrades = history.filter((tr) => tr.profit_rate < 0)
+
+  const avgWinRate =
+    winningTrades.length > 0
+      ? winningTrades.reduce((sum, tr) => sum + tr.profit_rate, 0) / winningTrades.length
+      : 0
+
+  const avgLossRate =
+    losingTrades.length > 0
+      ? losingTrades.reduce((sum, tr) => sum + tr.profit_rate, 0) / losingTrades.length
+      : 0
+
+  const totalProfit = winningTrades.reduce((sum, tr) => sum + tr.profit_rate, 0)
+  const totalLoss = Math.abs(losingTrades.reduce((sum, tr) => sum + tr.profit_rate, 0))
+  const profitFactor =
+    totalLoss > 0 ? totalProfit / totalLoss : totalProfit > 0 ? Infinity : 0
+
+  const riskRewardRatio =
+    Math.abs(avgLossRate) > 0
+      ? avgWinRate / Math.abs(avgLossRate)
+      : avgWinRate > 0
+        ? Infinity
+        : 0
+
+  const { maxConsecutiveWins } = useMemo(() => {
+    let maxWins = 0
+    let curWins = 0
+    const chronological = [...history].sort(
+      (a, b) => new Date(a.sell_date).getTime() - new Date(b.sell_date).getTime()
+    )
+    for (const tr of chronological) {
+      if (tr.profit_rate >= 0) {
+        curWins++
+        maxWins = Math.max(maxWins, curWins)
+      } else {
+        curWins = 0
+      }
+    }
+    return { maxConsecutiveWins: maxWins }
+  }, [history])
+
+  const prismMDD = useMemo(() => {
+    let maxReturn = -Infinity
+    let maxDrawdown = 0
+    for (const perf of prismPerformance) {
+      if (perf.prism_simulator_return > maxReturn) {
+        maxReturn = perf.prism_simulator_return
+      }
+      maxDrawdown = Math.max(maxDrawdown, maxReturn - perf.prism_simulator_return)
+    }
+    return maxDrawdown
+  }, [prismPerformance])
+
+  const riskMetrics = useMemo(() => {
+    if (prismPerformance.length < 2 || marketCondition.length < 2) {
+      return { alpha: 0, beta: 0, sharpeRatio: 0, informationRatio: 0, startDate: "", endDate: "", dataPoints: 0 }
+    }
+    const seasonStart = market === "US" ? "2026-01-20" : "2025-09-29"
     const filteredMarket = marketCondition
-      .filter(m => m.date >= season2StartDate)
+      .filter((m) => m.date >= seasonStart)
       .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
 
     if (filteredMarket.length < 2) {
-      return { alpha: 0, beta: 0, sharpeRatio: 0, informationRatio: 0 }
+      return { alpha: 0, beta: 0, sharpeRatio: 0, informationRatio: 0, startDate: "", endDate: "", dataPoints: 0 }
     }
 
-    // 시작 시점 KOSPI 지수
-    const startKospi = filteredMarket[0]?.kospi_index || 0
-    if (startKospi === 0) {
-      return { alpha: 0, beta: 0, sharpeRatio: 0, informationRatio: 0 }
+    const indexVal = (m: MarketCondition) => (market === "US" ? m.spx_index : m.kospi_index) ?? 0
+    const startIdx = indexVal(filteredMarket[0])
+    if (startIdx === 0) {
+      return { alpha: 0, beta: 0, sharpeRatio: 0, informationRatio: 0, startDate: "", endDate: "", dataPoints: 0 }
     }
 
-    // 프리즘 누적 수익률 맵핑
     const prismMap = new Map<string, number>()
-    prismPerformance.forEach(p => {
-      prismMap.set(p.date, p.prism_simulator_return)
-    })
+    prismPerformance.forEach((p) => prismMap.set(p.date, p.prism_simulator_return))
 
-    // 일별 수익률 계산
-    // 프리즘: 누적 수익률의 차이 (이미 % 단위)
-    // 시장: KOSPI 지수의 일별 변화율 (% 단위)
     const prismDailyReturns: number[] = []
     const marketDailyReturns: number[] = []
 
     for (let i = 1; i < filteredMarket.length; i++) {
-      const prevDate = filteredMarket[i - 1].date
-      const currDate = filteredMarket[i].date
+      const prevPrism = prismMap.get(filteredMarket[i - 1].date) || 0
+      const currPrism = prismMap.get(filteredMarket[i].date) || 0
+      prismDailyReturns.push(currPrism - prevPrism)
 
-      // 프리즘: 누적 수익률의 일별 변화
-      const prevPrism = prismMap.get(prevDate) || 0
-      const currPrism = prismMap.get(currDate) || 0
-      const prismDailyReturn = currPrism - prevPrism // 이미 % 단위
-
-      // 시장: KOSPI 일별 수익률
-      const prevKospi = filteredMarket[i - 1].kospi_index
-      const currKospi = filteredMarket[i].kospi_index
-      const marketDailyReturn = prevKospi > 0 ? ((currKospi - prevKospi) / prevKospi) * 100 : 0
-
-      prismDailyReturns.push(prismDailyReturn)
-      marketDailyReturns.push(marketDailyReturn)
+      const prevIdx = indexVal(filteredMarket[i - 1])
+      const currIdx = indexVal(filteredMarket[i])
+      marketDailyReturns.push(prevIdx > 0 ? ((currIdx - prevIdx) / prevIdx) * 100 : 0)
     }
 
     if (prismDailyReturns.length === 0) {
-      return { alpha: 0, beta: 0, sharpeRatio: 0, informationRatio: 0 }
+      return { alpha: 0, beta: 0, sharpeRatio: 0, informationRatio: 0, startDate: "", endDate: "", dataPoints: 0 }
     }
 
-    // 누적 수익률 계산 (최종 값)
-    const latestPrismReturn = prismPerformance[prismPerformance.length - 1]?.prism_simulator_return || 0
-    const latestKospi = filteredMarket[filteredMarket.length - 1]?.kospi_index || startKospi
-    const totalMarketReturn = ((latestKospi - startKospi) / startKospi) * 100
+    const latestPrism = prismPerformance[prismPerformance.length - 1]?.prism_simulator_return || 0
+    const latestIdx = indexVal(filteredMarket[filteredMarket.length - 1]) || startIdx
+    const totalMarketReturn = ((latestIdx - startIdx) / startIdx) * 100
+    const alpha = latestPrism - totalMarketReturn
 
-    // ============================================
-    // 알파 (Alpha) - 단순 초과수익률
-    // ============================================
-    // 가장 직관적인 알파: 포트폴리오 수익률 - 벤치마크 수익률
-    const alpha = latestPrismReturn - totalMarketReturn
+    const avgPrism = prismDailyReturns.reduce((a, b) => a + b, 0) / prismDailyReturns.length
+    const avgMkt = marketDailyReturns.reduce((a, b) => a + b, 0) / marketDailyReturns.length
 
-    // ============================================
-    // 베타 (Beta) - 시장 민감도
-    // ============================================
-    // 일별 수익률 기반 계산
-    const avgPrismDaily = prismDailyReturns.reduce((a, b) => a + b, 0) / prismDailyReturns.length
-    const avgMarketDaily = marketDailyReturns.reduce((a, b) => a + b, 0) / marketDailyReturns.length
-
-    let covariance = 0
-    let marketVariance = 0
-    let prismVariance = 0
-
+    let cov = 0
+    let mktVar = 0
+    let prismVar = 0
     for (let i = 0; i < prismDailyReturns.length; i++) {
-      const prismDiff = prismDailyReturns[i] - avgPrismDaily
-      const marketDiff = marketDailyReturns[i] - avgMarketDaily
-      covariance += prismDiff * marketDiff
-      marketVariance += marketDiff * marketDiff
-      prismVariance += prismDiff * prismDiff
+      const pd = prismDailyReturns[i] - avgPrism
+      const md = marketDailyReturns[i] - avgMkt
+      cov += pd * md
+      mktVar += md * md
+      prismVar += pd * pd
     }
+    cov /= prismDailyReturns.length
+    mktVar /= prismDailyReturns.length
+    prismVar /= prismDailyReturns.length
 
-    covariance /= prismDailyReturns.length
-    marketVariance /= prismDailyReturns.length
-    prismVariance /= prismDailyReturns.length
-
-    // 베타 = Cov(포트폴리오, 시장) / Var(시장)
-    const beta = marketVariance > 0 ? covariance / marketVariance : 0
-
-    // ============================================
-    // 샤프 비율 (Sharpe Ratio)
-    // ============================================
-    // 무위험 수익률: 연 3% 가정
-    const annualRiskFreeRate = 3 // %
+    const beta = mktVar > 0 ? cov / mktVar : 0
     const tradingDays = prismDailyReturns.length
-    const periodRiskFreeRate = (tradingDays / 252) * annualRiskFreeRate // 기간 비례 무위험수익률
+    const annualRf = 3
+    const annStd = Math.sqrt(prismVar) * Math.sqrt(252)
+    const annRet = (latestPrism / tradingDays) * 252
+    const sharpeRatio = annStd > 0 ? (annRet - annualRf) / annStd : 0
 
-    // 프리즘 표준편차 (일별 수익률 기준)
-    const prismStdDev = Math.sqrt(prismVariance)
-    // 연환산 표준편차
-    const annualizedPrismStdDev = prismStdDev * Math.sqrt(252)
+    const trackingErrors = prismDailyReturns.map((p, i) => p - marketDailyReturns[i])
+    const avgTe = trackingErrors.reduce((a, b) => a + b, 0) / trackingErrors.length
+    const teVar =
+      trackingErrors.reduce((sum, te) => sum + (te - avgTe) ** 2, 0) / trackingErrors.length
+    const annTe = Math.sqrt(teVar) * Math.sqrt(252)
+    const annAlpha = (alpha / tradingDays) * 252
+    const informationRatio = annTe > 0 ? annAlpha / annTe : 0
 
-    // 샤프 비율 = (연환산 수익률 - 연환산 무위험수익률) / 연환산 표준편차
-    // 기간 수익률을 연환산
-    const annualizedPrismReturn = (latestPrismReturn / tradingDays) * 252
-    const sharpeRatio = annualizedPrismStdDev > 0
-      ? (annualizedPrismReturn - annualRiskFreeRate) / annualizedPrismStdDev
-      : 0
-
-    // ============================================
-    // 정보 비율 (Information Ratio)
-    // ============================================
-    // 추적 오차: 포트폴리오 수익률 - 벤치마크 수익률의 표준편차
-    const trackingErrors: number[] = []
-    for (let i = 0; i < prismDailyReturns.length; i++) {
-      trackingErrors.push(prismDailyReturns[i] - marketDailyReturns[i])
+    return {
+      alpha,
+      beta,
+      sharpeRatio,
+      informationRatio,
+      startDate: filteredMarket[0]?.date || "",
+      endDate: filteredMarket[filteredMarket.length - 1]?.date || "",
+      dataPoints: filteredMarket.length,
     }
+  }, [prismPerformance, marketCondition, market])
 
-    const avgTrackingError = trackingErrors.reduce((a, b) => a + b, 0) / trackingErrors.length
-    let trackingErrorVariance = 0
-    for (const te of trackingErrors) {
-      trackingErrorVariance += (te - avgTrackingError) ** 2
-    }
-    trackingErrorVariance /= trackingErrors.length
-    const trackingErrorStdDev = Math.sqrt(trackingErrorVariance)
+  const filteredTrades = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    const list = history.filter((tr) => {
+      if (outcomeFilter === "win" && tr.profit_rate < 0) return false
+      if (outcomeFilter === "loss" && tr.profit_rate >= 0) return false
+      if (q) {
+        const hay = `${tr.ticker} ${tr.company_name} ${tr.scenario?.sector || ""} ${tr.scenario?.rationale || ""}`.toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
 
-    // 정보 비율 = 연환산 초과수익률 / 연환산 추적오차
-    const annualizedAlpha = (alpha / tradingDays) * 252
-    const annualizedTrackingError = trackingErrorStdDev * Math.sqrt(252)
-    const informationRatio = annualizedTrackingError > 0
-      ? annualizedAlpha / annualizedTrackingError
-      : 0
+    const factor = sortDir === "asc" ? 1 : -1
+    return [...list].sort((a, b) => {
+      switch (sortKey) {
+        case "ticker":
+          return factor * collator.compare(a.ticker, b.ticker)
+        case "profitRate":
+          return factor * (a.profit_rate - b.profit_rate)
+        case "buyPrice":
+          return factor * (a.buy_price - b.buy_price)
+        case "sellPrice":
+          return factor * (a.sell_price - b.sell_price)
+        case "holdingDays":
+          return factor * (a.holding_days - b.holding_days)
+        case "sellDate":
+          return factor * a.sell_date.localeCompare(b.sell_date)
+        default:
+          return 0
+      }
+    })
+  }, [history, searchQuery, outcomeFilter, sortKey, sortDir])
 
-    // 데이터 기간 계산
-    const startDate = filteredMarket[0]?.date || ''
-    const endDate = filteredMarket[filteredMarket.length - 1]?.date || ''
-    const dataPoints = filteredMarket.length
-
-    return { alpha, beta, sharpeRatio, informationRatio, startDate, endDate, dataPoints }
+  const handleSort = (key: SortKey, label: string) => {
+    const nextDir: "asc" | "desc" =
+      sortKey === key ? (sortDir === "asc" ? "desc" : "asc") : key === "ticker" ? "asc" : "desc"
+    setSortKey(key)
+    setSortDir(nextDir)
+    setSortAnnouncement(
+      `Sorted by ${label}, ${nextDir === "asc" ? "ascending" : "descending"}, ${filteredTrades.length} trades`
+    )
   }
 
-  const { alpha, beta, sharpeRatio, informationRatio, startDate: riskStartDate, endDate: riskEndDate, dataPoints } = calculateRiskMetrics()
+  const renderSortIcon = (key: SortKey) => {
+    if (sortKey !== key) return <ArrowUpDown className="size-3 opacity-35" aria-hidden="true" />
+    return sortDir === "asc" ? (
+      <ArrowUp className="size-3 text-foreground" aria-hidden="true" />
+    ) : (
+      <ArrowDown className="size-3 text-foreground" aria-hidden="true" />
+    )
+  }
+
+  const sortableHead = (key: SortKey, label: string, align: "left" | "right" = "right") => {
+    const isSorted = sortKey === key
+    return (
+      <TableHead
+        scope="col"
+        aria-sort={isSorted ? (sortDir === "asc" ? "ascending" : "descending") : undefined}
+        className={`h-9 p-0 text-xs font-normal text-muted-foreground ${
+          align === "left" ? "text-left" : "text-right"
+        }`}
+      >
+        <button
+          type="button"
+          aria-description="Sortable"
+          onClick={() => handleSort(key, label)}
+          className={`inline-flex w-full h-9 items-center gap-1 px-3 hover:text-foreground transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring ${
+            align === "left" ? "justify-start first:pl-4" : "justify-end"
+          }`}
+        >
+          <span>{label}</span>
+          {renderSortIcon(key)}
+        </button>
+      </TableHead>
+    )
+  }
 
   const signTone = (v: number) => (v >= 0 ? "text-success" : "text-destructive")
-  const AMBER = "text-amber-600 dark:text-amber-400"
-  // good / warning / bad thresholds keep their original meaning; only the palette changed
-  const tierTone = (good: boolean, ok: boolean) => (good ? "text-success" : ok ? AMBER : "text-destructive")
+  const tierTone = (good: boolean, ok: boolean) =>
+    good ? "text-success" : ok ? AMBER : "text-destructive"
 
-  type HelpLine = [string, string]
-  const kpi = (label: string, value: string, valueClass: string, sub: string, help?: { text: string; lines: HelpLine[] }) => (
-    <Card className="gap-0 py-0 rounded-lg shadow-none">
-      <CardContent className="p-4 sm:p-5 space-y-2.5">
-        <div className="flex items-center gap-1.5">
-          <span className="text-[13px] text-muted-foreground">{label}</span>
-          {help && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button type="button" aria-label={label} className="text-muted-foreground/60 hover:text-muted-foreground cursor-help">
-                  <HelpCircle className="w-3.5 h-3.5" />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent className="max-w-xs p-3">
-                <p className="font-medium mb-1">{label}</p>
-                <p className="text-xs mb-2">{help.text}</p>
-                <div className="text-xs space-y-1 border-t border-border/50 pt-2">
-                  {help.lines.map(([cls, text]) => (
-                    <p key={text} className={cls}>{text}</p>
-                  ))}
-                </div>
-              </TooltipContent>
-            </Tooltip>
-          )}
+  const helpIcon = (label: string, text: string, lines: HelpLine[]) => (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          aria-label={label}
+          className="text-muted-foreground/60 hover:text-muted-foreground cursor-help"
+        >
+          <HelpCircle className="size-3.5" aria-hidden="true" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-xs p-3">
+        <p className="font-medium mb-1">{label}</p>
+        <p className="text-xs mb-2">{text}</p>
+        <div className="text-xs space-y-1 border-t border-border/50 pt-2">
+          {lines.map(([cls, line]) => (
+            <p key={line} className={cls}>
+              {line}
+            </p>
+          ))}
         </div>
-        <p className={`font-serif text-[1.75rem] sm:text-[2rem] leading-none tracking-tight tabular-nums ${valueClass}`}>{value}</p>
-        <p className="text-xs text-muted-foreground">{sub}</p>
-      </CardContent>
-    </Card>
+      </TooltipContent>
+    </Tooltip>
   )
-
-  const cardHeader = (title: string, meta?: string) => (
-    <CardHeader className="px-5 pt-4 pb-3">
-      <div className="flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:justify-between">
-        <CardTitle className="text-sm font-medium">{title}</CardTitle>
-        {meta && <span className="text-xs text-muted-foreground font-mono tabular-nums">{meta}</span>}
-      </div>
-    </CardHeader>
-  )
-
-  const textBlock = (label: string, text: string) => (
-    <div>
-      <p className="text-xs font-medium text-muted-foreground mb-1">{label}</p>
-      <p className="text-sm text-foreground leading-relaxed break-words">{text}</p>
-    </div>
-  )
-
-  const tradeExtreme = (title: string, trade: Trade) => (
-    <Card className="gap-0 py-0 rounded-lg shadow-none">
-      {cardHeader(title)}
-      <CardContent className="px-5 pb-4 space-y-3">
-        <div className="flex items-baseline gap-2">
-          <p className="font-medium text-foreground">{trade.company_name}</p>
-          <p className="text-xs text-muted-foreground font-mono">{trade.ticker}</p>
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <p className="text-xs text-muted-foreground mb-1.5">{t("trading.profitRate")}</p>
-            <p className={`font-serif text-2xl leading-none tracking-tight tabular-nums ${signTone(trade.profit_rate)}`}>{formatPercent(trade.profit_rate)}</p>
-          </div>
-          <div>
-            <p className="text-xs text-muted-foreground mb-1.5">{t("trading.holdingPeriod")}</p>
-            <p className="font-serif text-2xl leading-none tracking-tight tabular-nums text-foreground">{trade.holding_days}{t("common.days")}</p>
-          </div>
-        </div>
-        <p className="pt-2 border-t border-border text-xs text-muted-foreground tabular-nums">
-          {formatDate(trade.buy_date)} → {formatDate(trade.sell_date)}
-        </p>
-      </CardContent>
-    </Card>
-  )
-
-  const levelLabels: Array<[string, string]> = [
-    ["primary_support", t("modal.primarySupportShort")],
-    ["secondary_support", t("modal.secondarySupportShort")],
-    ["primary_resistance", t("modal.primaryResistanceShort")],
-    ["secondary_resistance", t("modal.secondaryResistanceShort")],
-  ]
 
   return (
-    <div className="space-y-6">
-      {/* 헤더 */}
-      <div className="flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:justify-between">
-        <div>
-          <h2 className="text-lg font-semibold tracking-tight text-foreground">{t("trading.title")}</h2>
-          <p className="text-sm text-muted-foreground">{t("trading.description")}</p>
+    <TooltipProvider>
+      <div className="space-y-4">
+        {/* Compact Header */}
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold tracking-tight text-foreground">
+              {t("trading.title")}
+            </h2>
+            <p className="text-xs text-muted-foreground">{t("trading.description")}</p>
+          </div>
+          <span className="text-xs text-muted-foreground font-mono tabular-nums">
+            {ko ? `${total_trades || 0}건 완료` : pluralize(total_trades || 0, "closed trade")}
+          </span>
         </div>
-        <span className="text-xs text-muted-foreground font-mono tabular-nums">
-          {t("trading.totalTrades")} {total_trades || 0}{t("trading.tradeCount")}
-        </span>
-      </div>
 
-      {/* 통계 카드 */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        {kpi(t("trading.totalTrades"), `${total_trades || 0}${t("trading.times")}`, "text-foreground", t("trading.completedTrades"))}
-        {kpi(t("trading.winRate"), `${(win_rate || 0).toFixed(0)}%`, "text-foreground", t("trading.winningTradeRatio"))}
-        {kpi(t("trading.avgWinRate"), formatPercent(avgWinRate), "text-success", `${winningTrades.length}${t("trading.winningTradesAvg")}`)}
-        {kpi(t("trading.avgLossRate"), formatPercent(avgLossRate), "text-destructive", `${losingTrades.length}${t("trading.losingTradesAvg")}`)}
-      </div>
-
-      {/* 성과 지표 카드 */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
-        {kpi(
-          t("trading.profitFactor"),
-          profitFactor === Infinity ? "∞" : profitFactor.toFixed(2),
-          tierTone(profitFactor >= 1.5, profitFactor >= 1),
-          t("trading.profitFactorDesc"),
-          { text: t("trading.profitFactorTooltip"), lines: [["text-success", t("trading.profitFactorGood")], [AMBER, t("trading.profitFactorNeutral")], ["text-destructive", t("trading.profitFactorBad")]] },
-        )}
-        {kpi(
-          t("trading.riskRewardRatio"),
-          riskRewardRatio === Infinity ? "∞" : riskRewardRatio.toFixed(2),
-          tierTone(riskRewardRatio >= 2, riskRewardRatio >= 1),
-          t("trading.riskRewardDesc"),
-          { text: t("trading.riskRewardTooltip"), lines: [["text-success", t("trading.riskRewardGood")], [AMBER, t("trading.riskRewardNeutral")], ["text-destructive", t("trading.riskRewardBad")]] },
-        )}
-        {kpi(
-          t("trading.mdd"),
-          prismMDD > 0 ? `-${prismMDD.toFixed(2)}%` : "0%",
-          tierTone(prismMDD <= 10, prismMDD <= 20),
-          t("trading.mddDesc"),
-          { text: t("trading.mddTooltip"), lines: [["text-success", t("trading.mddGood")], [AMBER, t("trading.mddNeutral")], ["text-destructive", t("trading.mddBad")]] },
-        )}
-        {kpi(t("trading.maxWinStreak"), `${maxConsecutiveWins}${t("trading.consecutive")}`, "text-foreground", t("trading.maxWinStreakDesc"))}
-        {kpi(t("trading.avgHoldingDays"), `${(avg_holding_days || 0).toFixed(0)}${t("common.days")}`, "text-foreground", t("trading.daysFromBuyToSell"))}
-      </div>
-
-      {/* 위험조정 성과 지표 (알파, 베타, 샤프비율, 정보비율) */}
-      {(prismPerformance.length > 0 && marketCondition.length > 0 && dataPoints > 0) && (
-        <section className="space-y-2.5">
-          <div className="flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-4">
-            <h3 className="text-sm font-medium text-foreground">{t("trading.riskAdjustedMetrics")}</h3>
-            {riskStartDate && riskEndDate && (
-              <span className="text-xs text-muted-foreground font-mono tabular-nums">
-                {t("trading.dataPeriod")}: {riskStartDate} ~ {riskEndDate} ({dataPoints}{t("common.days")})
+        {/* Unified 4-Column Hairline KPI Ribbon */}
+        <div className="rounded-lg border border-border/80 bg-card/30 grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-border/70">
+          {/* 1. Closed Trades & Win Rate */}
+          <div className="px-4 py-3.5 space-y-1">
+            <span className="text-xs text-muted-foreground block">
+              {t("trading.totalTrades")} · {t("trading.winRate")}
+            </span>
+            <p className="font-mono tabular-nums text-xl font-semibold text-foreground">
+              {total_trades || 0}
+              <span className="ml-2 text-sm font-normal text-muted-foreground">
+                {history.length > 0 ? `${(win_rate || 0).toFixed(0)}% WR` : "—"}
               </span>
-            )}
+            </p>
+            <p className="text-[11px] text-muted-foreground font-mono tabular-nums">
+              {winningTrades.length}W · {losingTrades.length}L
+            </p>
           </div>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            {kpi(
-              t("trading.alpha"),
-              `${alpha >= 0 ? "+" : ""}${alpha.toFixed(2)}%`,
-              signTone(alpha),
-              t("trading.alphaDesc"),
-              { text: t("trading.alphaTooltip"), lines: [["text-success", t("trading.alphaGood")], ["text-destructive", t("trading.alphaBad")]] },
-            )}
-            {kpi(
-              t("trading.beta"),
-              beta.toFixed(2),
-              "text-foreground",
-              t("trading.betaDesc"),
-              { text: t("trading.betaTooltip"), lines: [["", t("trading.betaLow")], ["", t("trading.betaNeutral")], ["", t("trading.betaHigh")]] },
-            )}
-            {kpi(
-              t("trading.sharpeRatio"),
-              sharpeRatio.toFixed(2),
-              sharpeRatio >= 1 ? "text-success" : sharpeRatio >= 0 ? "text-foreground" : "text-destructive",
-              t("trading.sharpeDesc"),
-              { text: t("trading.sharpeTooltip"), lines: [["text-success", t("trading.sharpeGood")], ["", t("trading.sharpeNeutral")], ["text-destructive", t("trading.sharpeBad")]] },
-            )}
-            {kpi(
-              t("trading.informationRatio"),
-              informationRatio.toFixed(2),
-              informationRatio >= 0.5 ? "text-success" : informationRatio >= 0 ? "text-foreground" : "text-destructive",
-              t("trading.informationRatioDesc"),
-              { text: t("trading.irTooltip"), lines: [["text-success", t("trading.irGood")], ["", t("trading.irNeutral")], ["text-destructive", t("trading.irBad")]] },
-            )}
+
+          {/* 2. Avg Win / Avg Loss & R/R */}
+          <div className="px-4 py-3.5 space-y-1">
+            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <span>{t("trading.avgWinShort")} / {t("trading.avgLossShort")}</span>
+              {helpIcon(t("trading.riskRewardRatio"), t("trading.riskRewardTooltip"), [
+                ["text-success", t("trading.riskRewardGood")],
+                [AMBER, t("trading.riskRewardNeutral")],
+                ["text-destructive", t("trading.riskRewardBad")],
+              ])}
+            </div>
+            <p className="font-mono tabular-nums text-xl font-semibold">
+              <span className="text-success">
+                {winningTrades.length > 0 ? formatPercent(avgWinRate) : "—"}
+              </span>
+              <span className="mx-1.5 text-muted-foreground font-normal text-base">/</span>
+              <span className="text-destructive">
+                {losingTrades.length > 0 ? formatPercent(avgLossRate) : "—"}
+              </span>
+            </p>
+            <p className="text-[11px] text-muted-foreground font-mono tabular-nums">
+              R/R{" "}
+              <span className={history.length > 0 ? tierTone(riskRewardRatio >= 2, riskRewardRatio >= 1) : ""}>
+                {history.length > 0
+                  ? riskRewardRatio === Infinity
+                    ? "∞"
+                    : `${riskRewardRatio.toFixed(2)}x`
+                  : "—"}
+              </span>
+            </p>
           </div>
-        </section>
-      )}
 
-      {/* 베스트/워스트 거래 */}
-      {history.length > 0 && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {tradeExtreme(t("trading.bestTrade"), bestTrade as Trade)}
-          {tradeExtreme(t("trading.worstTrade"), worstTrade as Trade)}
+          {/* 3. Profit Factor & Max Streak */}
+          <div className="px-4 py-3.5 space-y-1">
+            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <span>{t("trading.profitFactor")}</span>
+              {helpIcon(t("trading.profitFactor"), t("trading.profitFactorTooltip"), [
+                ["text-success", t("trading.profitFactorGood")],
+                [AMBER, t("trading.profitFactorNeutral")],
+                ["text-destructive", t("trading.profitFactorBad")],
+              ])}
+            </div>
+            <p
+              className={`font-mono tabular-nums text-xl font-semibold ${
+                history.length > 0
+                  ? tierTone(profitFactor >= 1.5, profitFactor >= 1)
+                  : "text-foreground"
+              }`}
+            >
+              {history.length > 0 ? (profitFactor === Infinity ? "∞" : profitFactor.toFixed(2)) : "—"}
+            </p>
+            <p className="text-[11px] text-muted-foreground font-mono tabular-nums">
+              {t("trading.maxWinStreak")}: {maxConsecutiveWins}
+            </p>
+          </div>
+
+          {/* 4. MDD & Avg Hold */}
+          <div className="px-4 py-3.5 space-y-1">
+            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <span>{t("trading.mdd")} · {t("trading.avgHoldingDaysShort")}</span>
+              {helpIcon(t("trading.mdd"), t("trading.mddTooltip"), [
+                ["text-success", t("trading.mddGood")],
+                [AMBER, t("trading.mddNeutral")],
+                ["text-destructive", t("trading.mddBad")],
+              ])}
+            </div>
+            <p className="font-mono tabular-nums text-xl font-semibold">
+              <span className={tierTone(prismMDD <= 10, prismMDD <= 20)}>
+                {prismMDD > 0 ? `-${prismMDD.toFixed(2)}%` : "0.00%"}
+              </span>
+              <span className="ml-2 text-sm font-normal text-muted-foreground">
+                {history.length > 0 ? `${(avg_holding_days || 0).toFixed(0)}${t("common.days")}` : "—"}
+              </span>
+            </p>
+            <p className="text-[11px] text-muted-foreground">
+              {t("trading.mddDesc")}
+            </p>
+          </div>
         </div>
-      )}
 
-      {/* 섹터별 & 기간별 성과 */}
-      {history.length > 0 && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {sortedSectors.length > 0 && (
-            <Card className="gap-0 py-0 rounded-lg shadow-none">
-              {cardHeader(t("trading.sectorPerformanceTop3"))}
-              <CardContent className="px-0 pb-1">
-                <div className="divide-y divide-border border-t border-border">
-                  {sortedSectors.map(([sector, data], index) => (
-                    <div key={sector} className="flex items-center justify-between gap-3 px-5 py-3">
-                      <div className="flex items-baseline gap-3 min-w-0">
-                        <span className="text-xs text-muted-foreground font-mono tabular-nums">{index + 1}</span>
-                        <div className="min-w-0">
-                          <p className="text-sm font-medium text-foreground truncate">{sector}</p>
-                          <p className="text-xs text-muted-foreground">{data.count}{t("trading.tradeCount")}</p>
-                        </div>
-                      </div>
-                      <p className={`font-mono tabular-nums text-[13px] ${signTone(data.avgProfit)}`}>{formatPercent(data.avgProfit)}</p>
-                    </div>
-                  ))}
+        {/* Compact Risk-Adjusted Strip */}
+        {prismPerformance.length > 0 && marketCondition.length > 0 && riskMetrics.dataPoints > 0 && (
+          <section className="rounded-lg border border-border/80 bg-card/30 overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-border/70 flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="text-xs font-semibold text-foreground uppercase tracking-wider">
+                {t("trading.riskAdjustedMetrics")}
+              </h3>
+              <span className="text-[11px] text-muted-foreground font-mono tabular-nums">
+                {riskMetrics.startDate} ~ {riskMetrics.endDate} ({riskMetrics.dataPoints}{t("common.days")})
+              </span>
+            </div>
+            <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-border/70">
+              <div className="px-4 py-3 space-y-0.5">
+                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <span>{t("trading.alpha")}</span>
+                  {helpIcon(t("trading.alpha"), t("trading.alphaTooltip"), [
+                    ["text-success", t("trading.alphaGood")],
+                    ["text-destructive", t("trading.alphaBad")],
+                  ])}
                 </div>
-              </CardContent>
-            </Card>
-          )}
+                <p className={`font-mono tabular-nums text-lg font-semibold ${signTone(riskMetrics.alpha)}`}>
+                  {formatPercent(riskMetrics.alpha)}
+                </p>
+                <p className="text-[11px] text-muted-foreground">{t("trading.alphaDesc")}</p>
+              </div>
 
-          {Object.keys(periodPerformance).length > 0 && (
-            <Card className="gap-0 py-0 rounded-lg shadow-none">
-              {cardHeader(t("trading.periodPerformance"))}
-              <CardContent className="px-0 pb-1">
-                <div className="divide-y divide-border border-t border-border">
-                  {Object.entries(periodPerformance).map(([period, data]) => (
-                    <div key={period} className="px-5 py-3 space-y-1.5">
-                      <div className="flex items-center justify-between gap-3">
-                        <div>
-                          <p className="text-sm font-medium text-foreground">{period}</p>
-                          <p className="text-xs text-muted-foreground">{data.count}{t("trading.tradeCount")}</p>
-                        </div>
-                        <p className={`font-mono tabular-nums text-[13px] ${signTone(data.avgProfit)}`}>{formatPercent(data.avgProfit)}</p>
-                      </div>
-                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground tabular-nums">
-                        <span>
-                          {t("trading.avgWinShort")}{" "}
-                          <span className="font-mono text-success">{data.winCount > 0 ? formatPercent(data.avgWin) : "-"}</span>{" "}
-                          ({data.winCount}{t("trading.tradeCountShort")})
-                        </span>
-                        <span>
-                          {t("trading.avgLossShort")}{" "}
-                          <span className="font-mono text-destructive">{data.lossCount > 0 ? formatPercent(data.avgLoss) : "-"}</span>{" "}
-                          ({data.lossCount}{t("trading.tradeCountShort")})
-                        </span>
-                      </div>
-                    </div>
-                  ))}
+              <div className="px-4 py-3 space-y-0.5">
+                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <span>{t("trading.beta")}</span>
+                  {helpIcon(t("trading.beta"), t("trading.betaTooltip"), [
+                    ["", t("trading.betaLow")],
+                    ["", t("trading.betaNeutral")],
+                    ["", t("trading.betaHigh")],
+                  ])}
                 </div>
-              </CardContent>
-            </Card>
-          )}
-        </div>
-      )}
+                <p className="font-mono tabular-nums text-lg font-semibold text-foreground">
+                  {riskMetrics.beta.toFixed(2)}
+                </p>
+                <p className="text-[11px] text-muted-foreground">{t("trading.betaDesc")}</p>
+              </div>
 
-      {/* 거래 상세 내역 */}
-      <Card className="gap-0 py-0 rounded-lg shadow-none">
-        {cardHeader(t("trading.detailedHistory"), `${history.length}${t("trading.tradeCount")}`)}
-        <CardContent className="px-0 pb-0">
-          <div className="divide-y divide-border border-t border-border">
-            {history.map((trade) => (
-              <article key={trade.id} className="px-4 sm:px-5 py-4 space-y-3">
-                {/* 종목 헤더 */}
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                      <h3 className="font-medium text-foreground">{trade.company_name}</h3>
-                      <span className="text-xs text-muted-foreground font-mono">{trade.ticker}</span>
-                      {trade.scenario?.sector && (
-                        <Badge variant="outline" className="text-[10px] font-normal text-muted-foreground">{trade.scenario.sector}</Badge>
-                      )}
-                      {trade.scenario?.investment_period && (
-                        <Badge variant="outline" className="text-[10px] font-normal text-muted-foreground">{trade.scenario.investment_period}</Badge>
-                      )}
-                    </div>
-                    <p className="text-xs text-muted-foreground tabular-nums">
-                      {formatDate(trade.buy_date)} → {formatDate(trade.sell_date)} ({trade.holding_days}{t("trading.daysHeld")})
-                    </p>
-                  </div>
-                  <div className="text-right shrink-0">
-                    <p className="text-xs text-muted-foreground">{t("trading.profitRate")}</p>
-                    <p className={`font-serif text-2xl leading-none tracking-tight tabular-nums mt-1 ${signTone(trade.profit_rate)}`}>
-                      {formatPercent(trade.profit_rate)}
-                    </p>
-                    {(trade.allocation ?? 1) < 1 || (trade.add_count || 0) > 0 ? (
-                      <p className="text-[11px] text-muted-foreground mt-1 tabular-nums">
-                        {language === "ko"
-                          ? `${trade.allocation_label || `비중 ${Math.round((trade.allocation ?? 1) * 100)}%`} · 슬롯 기준 ${formatPercent(trade.slot_profit_rate ?? trade.profit_rate * (trade.allocation ?? 1))}`
-                          : `${(trade.allocation_label || `${Math.round((trade.allocation ?? 1) * 100)}%`).replace("비중", "Alloc")} · slot ${formatPercent(trade.slot_profit_rate ?? trade.profit_rate * (trade.allocation ?? 1))}`}
-                        {(trade.add_count || 0) > 0 ? (language === "ko" ? " · 매수가는 평균" : " · avg entry") : ""}
+              <div className="px-4 py-3 space-y-0.5">
+                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <span>{t("trading.sharpeRatio")}</span>
+                  {helpIcon(t("trading.sharpeRatio"), t("trading.sharpeTooltip"), [
+                    ["text-success", t("trading.sharpeGood")],
+                    ["", t("trading.sharpeNeutral")],
+                    ["text-destructive", t("trading.sharpeBad")],
+                  ])}
+                </div>
+                <p
+                  className={`font-mono tabular-nums text-lg font-semibold ${
+                    riskMetrics.sharpeRatio >= 1
+                      ? "text-success"
+                      : riskMetrics.sharpeRatio >= 0
+                        ? "text-foreground"
+                        : "text-destructive"
+                  }`}
+                >
+                  {riskMetrics.sharpeRatio.toFixed(2)}
+                </p>
+                <p className="text-[11px] text-muted-foreground">{t("trading.sharpeDesc")}</p>
+              </div>
+
+              <div className="px-4 py-3 space-y-0.5">
+                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <span>{t("trading.informationRatio")}</span>
+                  {helpIcon(t("trading.informationRatio"), t("trading.irTooltip"), [
+                    ["text-success", t("trading.irGood")],
+                    ["", t("trading.irNeutral")],
+                    ["text-destructive", t("trading.irBad")],
+                  ])}
+                </div>
+                <p
+                  className={`font-mono tabular-nums text-lg font-semibold ${
+                    riskMetrics.informationRatio >= 0.5
+                      ? "text-success"
+                      : riskMetrics.informationRatio >= 0
+                        ? "text-foreground"
+                        : "text-destructive"
+                  }`}
+                >
+                  {riskMetrics.informationRatio.toFixed(2)}
+                </p>
+                <p className="text-[11px] text-muted-foreground">{t("trading.informationRatioDesc")}</p>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* Flat Breakdown Strip (Best/Worst when >=2 + Sector + Period) */}
+        {history.length > 0 && (
+          <section className="rounded-lg border border-border/80 bg-card/30 overflow-hidden divide-y divide-border/70">
+            {history.length >= 2 && bestTrade && worstTrade && (
+              <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-border/70">
+                {[
+                  { label: t("trading.bestTrade"), trade: bestTrade },
+                  { label: t("trading.worstTrade"), trade: worstTrade },
+                ].map(({ label, trade }) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={() => setSelectedTrade(trade)}
+                    className="px-4 py-3 text-left hover:bg-muted/40 transition-colors flex items-center justify-between gap-4"
+                  >
+                    <div className="min-w-0">
+                      <span className="text-[11px] uppercase tracking-wider text-muted-foreground block">
+                        {label}
+                      </span>
+                      <p className="text-sm font-medium text-foreground truncate mt-0.5">
+                        <span className="font-mono font-semibold mr-2">{trade.ticker}</span>
+                        {trade.company_name}
                       </p>
-                    ) : null}
-                  </div>
-                </div>
-
-                {/* 거래 정보 */}
-                <dl className="grid grid-cols-2 md:grid-cols-4 gap-x-4 gap-y-3 rounded-md border border-border p-3">
-                  <div>
-                    <dt className="text-xs text-muted-foreground mb-0.5">{t("trading.buyPrice")}</dt>
-                    <dd className="font-mono tabular-nums text-[13px] text-foreground">{formatCurrency(trade.buy_price)}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-muted-foreground mb-0.5">{t("trading.sellPrice")}</dt>
-                    <dd className="font-mono tabular-nums text-[13px] text-foreground">{formatCurrency(trade.sell_price)}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-muted-foreground mb-0.5">{t("trading.aiTargetPrice")}</dt>
-                    <dd className="font-mono tabular-nums text-[13px] text-success">
-                      {trade.scenario?.target_price ? formatCurrency(trade.scenario.target_price) : "-"}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-muted-foreground mb-0.5">{t("trading.targetAchievementRate")}</dt>
-                    <dd className="font-mono tabular-nums text-[13px] text-foreground">
-                      {trade.scenario?.target_price
-                        ? `${((trade.sell_price / trade.scenario.target_price) * 100).toFixed(0)}%`
-                        : "-"}
-                    </dd>
-                  </div>
-                </dl>
-
-                {/* AI 시나리오 */}
-                {trade.scenario && (
-                  <div className="space-y-3">
-                    <div>
-                      <p className="text-xs font-medium text-muted-foreground mb-1">{t("trading.aiInvestmentRationale")}</p>
-                      {trade.scenario.rationale && (
-                        <p className="text-sm text-foreground leading-relaxed break-words">{trade.scenario.rationale}</p>
-                      )}
+                      <p className="text-[11px] text-muted-foreground font-mono tabular-nums mt-0.5">
+                        {formatShortDate(trade.buy_date)} → {formatShortDate(trade.sell_date)} · {trade.holding_days}
+                        {t("common.days")}
+                      </p>
                     </div>
-                    {trade.scenario.portfolio_analysis && textBlock(t("modal.portfolioAnalysis"), trade.scenario.portfolio_analysis)}
-                    {trade.scenario.valuation_analysis && textBlock(t("modal.valuationAnalysis"), trade.scenario.valuation_analysis)}
-                    {trade.scenario.sector_outlook && textBlock(t("modal.sectorOutlook"), trade.scenario.sector_outlook)}
-                    {trade.scenario.market_condition && textBlock(t("trading.pastMarketCondition"), trade.scenario.market_condition)}
+                    <span className={`font-mono tabular-nums text-lg font-semibold shrink-0 ${signTone(trade.profit_rate)}`}>
+                      {formatPercent(trade.profit_rate)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
 
-                    {/* 매매 시나리오 상세 */}
-                    {trade.scenario.trading_scenarios && (
-                      <div className="rounded-md border border-border p-3 space-y-3">
-                        <p className="text-xs font-medium text-foreground">{t("trading.aiScenarioDetails")}</p>
-
-                        {trade.scenario.trading_scenarios.key_levels && (
-                          <div>
-                            <p className="text-xs text-muted-foreground mb-1.5">{t("modal.keyPriceLevels")}</p>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
-                              {levelLabels.map(([key, label]) => {
-                                const value = trade.scenario?.trading_scenarios?.key_levels?.[key]
-                                return value ? (
-                                  <div key={key} className="rounded bg-muted/50 px-2 py-1.5">
-                                    <span className="text-muted-foreground">{label}: </span>
-                                    <span className="text-foreground tabular-nums">{value}</span>
-                                  </div>
-                                ) : null
-                              })}
-                            </div>
+            {(sectorPerformance.length > 0 || periodPerformance.length > 0) && (
+              <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-border/70">
+                {sectorPerformance.length > 0 && (
+                  <div className="px-4 py-3 space-y-2">
+                    <h3 className="text-xs font-semibold text-foreground">
+                      {t("trading.sectorPerformanceTop3")}
+                    </h3>
+                    <div className="divide-y divide-border/60">
+                      {sectorPerformance.map(([sector, d], idx) => (
+                        <div key={sector} className="flex items-center justify-between gap-3 py-1.5 text-xs">
+                          <div className="flex items-baseline gap-2.5 min-w-0">
+                            <span className="font-mono text-muted-foreground">{idx + 1}</span>
+                            <span className="text-foreground truncate">{sector}</span>
+                            <span className="font-mono text-muted-foreground">({d.count})</span>
                           </div>
-                        )}
-
-                        {trade.scenario.trading_scenarios.sell_triggers && trade.scenario.trading_scenarios.sell_triggers.length > 0 && (
-                          <div>
-                            <p className="text-xs text-muted-foreground mb-1.5">{t("modal.sellTriggers")}</p>
-                            <ul className="space-y-1">
-                              {trade.scenario.trading_scenarios.sell_triggers.map((trigger, idx) => (
-                                <li key={idx} className="text-xs text-foreground leading-relaxed break-words pl-3 relative before:content-['•'] before:absolute before:left-0 before:text-destructive">
-                                  {trigger}
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-
-                        {trade.scenario.trading_scenarios.hold_conditions && trade.scenario.trading_scenarios.hold_conditions.length > 0 && (
-                          <div>
-                            <p className="text-xs text-muted-foreground mb-1.5">{t("modal.holdConditions")}</p>
-                            <ul className="space-y-1">
-                              {trade.scenario.trading_scenarios.hold_conditions.map((condition, idx) => (
-                                <li key={idx} className="text-xs text-foreground leading-relaxed break-words pl-3 relative before:content-['•'] before:absolute before:left-0 before:text-success">
-                                  {condition}
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-
-                        {trade.scenario.trading_scenarios.portfolio_context && (
-                          <div>
-                            <p className="text-xs text-muted-foreground mb-1.5">{t("modal.portfolioContext")}</p>
-                            <p className="text-xs text-foreground leading-relaxed break-words">{trade.scenario.trading_scenarios.portfolio_context}</p>
-                          </div>
-                        )}
-                      </div>
-                    )}
+                          <span className={`font-mono tabular-nums font-medium ${signTone(d.avgProfit)}`}>
+                            {formatPercent(d.avgProfit)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
-              </article>
-            ))}
-          </div>
-        </CardContent>
-      </Card>
 
-      {history.length === 0 && (
-        <Card className="gap-0 py-0 rounded-lg shadow-none">
-          <CardContent className="p-10 text-center">
+                {periodPerformance.length > 0 && (
+                  <div className="px-4 py-3 space-y-2">
+                    <h3 className="text-xs font-semibold text-foreground">
+                      {t("trading.periodPerformance")}
+                    </h3>
+                    <div className="divide-y divide-border/60">
+                      {periodPerformance.map(([period, d]) => (
+                        <div key={period} className="flex items-center justify-between gap-3 py-1.5 text-xs">
+                          <div className="flex items-baseline gap-2 min-w-0">
+                            <span className="text-foreground font-medium">{formatPeriodLabel(period)}</span>
+                            <span className="font-mono text-muted-foreground">({d.count})</span>
+                            <span className="hidden sm:inline font-mono text-[11px] text-muted-foreground">
+                              {d.winCount > 0 ? `W ${formatPercent(d.avgWin)}` : ""}
+                              {d.winCount > 0 && d.lossCount > 0 ? " · " : ""}
+                              {d.lossCount > 0 ? `L ${formatPercent(d.avgLoss)}` : ""}
+                            </span>
+                          </div>
+                          <span className={`font-mono tabular-nums font-medium ${signTone(d.avgProfit)}`}>
+                            {formatPercent(d.avgProfit)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Search & Outcome Filter Bar */}
+        {history.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
+              <div className="relative w-full sm:w-64">
+                <Search
+                  className="size-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  id="trades-search"
+                  name="trades-search"
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={ko ? "티커, 종목명, 섹터 검색..." : "Search ticker, company, sector..."}
+                  aria-label={ko ? "거래 내역 검색" : "Search closed trades"}
+                  className="h-8 w-full rounded-md border border-border/80 bg-background pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                />
+              </div>
+
+              <div className="flex items-center rounded-md border border-border/80 p-0.5 gap-0.5" role="group" aria-label={t("trading.filters")}>
+                {(
+                  [
+                    { id: "all", label: `${t("trading.all")} (${history.length})` },
+                    { id: "win", label: `${t("trading.profit")} (${winningTrades.length})` },
+                    { id: "loss", label: `${t("trading.loss")} (${losingTrades.length})` },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={outcomeFilter === opt.id}
+                    onClick={() => setOutcomeFilter(opt.id)}
+                    className={`px-2 py-1 rounded text-xs transition-colors ${
+                      outcomeFilter === opt.id
+                        ? "bg-secondary text-foreground font-medium"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div role="status" className="sr-only">
+          {sortAnnouncement}
+        </div>
+
+        {/* Sortable Trade Ledger Table */}
+        {history.length === 0 ? (
+          <section className="rounded-lg border border-border/80 bg-card/30 px-4 py-6">
             <p className="text-sm text-muted-foreground">{t("trading.noData")}</p>
-          </CardContent>
-        </Card>
-      )}
+          </section>
+        ) : filteredTrades.length === 0 ? (
+          <section className="rounded-lg border border-border/80 bg-card/30 px-4 py-6 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-muted-foreground">
+              {ko ? "조건에 맞는 거래가 없습니다." : "No trades match the current filters."}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery("")
+                setOutcomeFilter("all")
+              }}
+              className="text-xs font-medium text-foreground underline underline-offset-4"
+            >
+              {ko ? "필터 초기화" : "Reset filters"}
+            </button>
+          </section>
+        ) : (
+          <section className="rounded-lg border border-border/80 bg-card/30 overflow-hidden">
+            <div
+              role="region"
+              aria-label={t("trading.detailedHistory")}
+              tabIndex={0}
+              className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <Table>
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent border-border/70">
+                    {sortableHead("ticker", ko ? "종목" : "Stock", "left")}
+                    {sortableHead("profitRate", t("trading.profitRate"))}
+                    {sortableHead("buyPrice", t("trading.buyPrice"))}
+                    {sortableHead("sellPrice", t("trading.sellPrice"))}
+                    <TableHead scope="col" className="h-9 px-3 text-right text-xs font-normal text-muted-foreground">
+                      {t("trading.aiTargetPrice")}
+                    </TableHead>
+                    {sortableHead("holdingDays", t("trading.holdingDays"))}
+                    {sortableHead("sellDate", t("trading.sellDate"))}
+                    <TableHead className="w-8 pr-3" aria-hidden="true" />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filteredTrades.map((trade) => {
+                    const targetAchievement =
+                      trade.scenario?.target_price && trade.scenario.target_price > 0
+                        ? `${((trade.sell_price / trade.scenario.target_price) * 100).toFixed(0)}%`
+                        : null
+                    return (
+                      <TableRow
+                        key={trade.id}
+                        tabIndex={0}
+                        onClick={() => setSelectedTrade(trade)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault()
+                            setSelectedTrade(trade)
+                          }
+                        }}
+                        className="group cursor-pointer border-border/60 hover:bg-muted/40 focus-visible:bg-muted/50 focus-visible:outline-none transition-colors"
+                      >
+                        <TableCell className="pl-4 py-3 whitespace-normal min-w-[180px]">
+                          <div className="flex items-baseline gap-2">
+                            <span className="font-mono font-semibold text-[13px] text-foreground">
+                              {trade.ticker}
+                            </span>
+                            {(trade.allocation ?? 1) < 1 && (
+                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
+                                {Math.round((trade.allocation ?? 1) * 100)}% slot
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-muted-foreground truncate max-w-[220px]">
+                            {trade.company_name}
+                            {trade.scenario?.sector ? ` · ${trade.scenario.sector}` : ""}
+                          </p>
+                        </TableCell>
+
+                        <TableCell className="px-3 py-3 text-right font-mono tabular-nums text-[13px]">
+                          <span className={`font-semibold ${signTone(trade.profit_rate)}`}>
+                            {formatPercent(trade.profit_rate)}
+                          </span>
+                          {(trade.allocation ?? 1) < 1 && (
+                            <div className="text-[11px] text-muted-foreground">
+                              slot {formatPercent(trade.slot_profit_rate ?? trade.profit_rate * (trade.allocation ?? 1))}
+                            </div>
+                          )}
+                        </TableCell>
+
+                        <TableCell className="px-3 py-3 text-right font-mono tabular-nums text-[13px] text-muted-foreground">
+                          {formatCurrency(trade.buy_price)}
+                        </TableCell>
+
+                        <TableCell className="px-3 py-3 text-right font-mono tabular-nums text-[13px] font-medium text-foreground">
+                          {formatCurrency(trade.sell_price)}
+                        </TableCell>
+
+                        <TableCell className="px-3 py-3 text-right font-mono tabular-nums text-[13px]">
+                          {trade.scenario?.target_price ? (
+                            <div>
+                              <span className="text-success">{formatCurrency(trade.scenario.target_price)}</span>
+                              {targetAchievement && (
+                                <div className="text-[11px] text-muted-foreground">
+                                  {targetAchievement}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </TableCell>
+
+                        <TableCell className="px-3 py-3 text-right font-mono tabular-nums text-[13px] text-foreground">
+                          {trade.holding_days}
+                          {t("common.days")}
+                        </TableCell>
+
+                        <TableCell className="px-3 py-3 text-right font-mono tabular-nums text-xs text-muted-foreground whitespace-nowrap">
+                          {formatShortDate(trade.sell_date)}
+                        </TableCell>
+
+                        <TableCell className="pr-3 text-right">
+                          <ChevronRight
+                            className="size-4 text-muted-foreground/40 group-hover:text-foreground transition-colors inline-block"
+                            aria-hidden="true"
+                          />
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          </section>
+        )}
+
+        {/* Slide-Over Trade Inspector Sheet */}
+        <TradeInspectorSheet
+          trade={selectedTrade}
+          onClose={() => setSelectedTrade(null)}
+          market={market}
+          formatCurrency={formatCurrency}
+          formatPercent={formatPercent}
+          formatDate={formatDate}
+        />
+      </div>
+    </TooltipProvider>
+  )
+}
+
+function InspectorSection({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="pt-4 first:pt-0 space-y-1.5">
+      <h4 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">{label}</h4>
+      <div className="text-[13px] text-foreground/90 leading-relaxed max-w-[65ch]">{children}</div>
     </div>
+  )
+}
+
+function TradeInspectorSheet({
+  trade,
+  onClose,
+  market,
+  formatCurrency,
+  formatPercent,
+  formatDate,
+}: {
+  trade: Trade | null
+  onClose: () => void
+  market: Market
+  formatCurrency: (v: number) => string
+  formatPercent: (v: number) => string
+  formatDate: (s: string) => string
+}) {
+  const { t, language } = useLanguage()
+  const ko = language === "ko"
+
+  if (!trade) return null
+
+  const scenario = trade.scenario
+  const ts = scenario?.trading_scenarios
+  const filteredKeyLevels = ts?.key_levels
+    ? Object.entries(ts.key_levels).filter(
+        ([k, v]) =>
+          k !== "target_price" &&
+          k !== "stop_loss" &&
+          k !== "entry_price" &&
+          v !== undefined &&
+          v !== null &&
+          v !== ""
+      )
+    : []
+
+  return (
+    <Sheet open={trade !== null} onOpenChange={(open) => !open && onClose()}>
+      <SheetContent
+        side="right"
+        className="w-full sm:max-w-xl p-0 flex flex-col gap-0 bg-background border-l border-border/80"
+      >
+        <SheetHeader className="px-6 py-4 pr-12 border-b border-border/80 shrink-0 space-y-1.5">
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0 space-y-1">
+              <div className="flex items-baseline gap-2.5 flex-wrap">
+                <SheetTitle className="text-base font-semibold tracking-tight text-foreground">
+                  {trade.company_name}
+                </SheetTitle>
+                <span className="font-mono text-xs font-medium text-muted-foreground">
+                  {trade.ticker}
+                </span>
+              </div>
+              <SheetDescription className="text-xs text-muted-foreground flex flex-wrap items-center gap-x-2">
+                <span>{ko ? "청산 완료 거래" : "Closed Trade"}</span>
+                {scenario?.sector && <span>· {scenario.sector}</span>}
+                {scenario?.investment_period && (
+                  <span>· {formatPeriodLabel(scenario.investment_period)}</span>
+                )}
+              </SheetDescription>
+            </div>
+            <div className="shrink-0 text-right">
+              <p
+                className={`font-mono tabular-nums text-lg font-semibold leading-none ${
+                  trade.profit_rate >= 0 ? "text-success" : "text-destructive"
+                }`}
+              >
+                {formatPercent(trade.profit_rate)}
+              </p>
+              <p className="text-[11px] font-mono tabular-nums text-muted-foreground mt-1">
+                {trade.holding_days}
+                {t("common.days")} held
+              </p>
+            </div>
+          </div>
+        </SheetHeader>
+
+        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5 divide-y divide-border/60">
+          {/* Execution Summary */}
+          <div className="space-y-3">
+            <dl className="grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-3">
+              <div>
+                <dt className="text-[11px] text-muted-foreground">{t("trading.buyPrice")}</dt>
+                <dd className="font-mono tabular-nums text-sm text-foreground mt-0.5">
+                  {formatCurrency(trade.buy_price)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[11px] text-muted-foreground">{t("trading.sellPrice")}</dt>
+                <dd className="font-mono tabular-nums text-sm font-semibold text-foreground mt-0.5">
+                  {formatCurrency(trade.sell_price)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[11px] text-muted-foreground">{t("trading.aiTargetPrice")}</dt>
+                <dd className="font-mono tabular-nums text-sm text-success mt-0.5">
+                  {scenario?.target_price ? formatCurrency(scenario.target_price) : "—"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[11px] text-muted-foreground">
+                  {t("trading.targetAchievementRate")}
+                </dt>
+                <dd className="font-mono tabular-nums text-sm text-foreground mt-0.5">
+                  {scenario?.target_price
+                    ? `${((trade.sell_price / scenario.target_price) * 100).toFixed(0)}%`
+                    : "—"}
+                </dd>
+              </div>
+            </dl>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground font-mono tabular-nums">
+              <span>
+                {formatDate(trade.buy_date)} → {formatDate(trade.sell_date)}
+              </span>
+              {(trade.allocation ?? 1) < 1 && (
+                <span>
+                  {trade.allocation_label || `${Math.round((trade.allocation ?? 1) * 100)}% slot`} ·{" "}
+                  {formatPercent(trade.slot_profit_rate ?? trade.profit_rate * (trade.allocation ?? 1))}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Rationale */}
+          {scenario?.rationale && (
+            <InspectorSection label={t("trading.aiInvestmentRationale")}>
+              {scenario.rationale}
+            </InspectorSection>
+          )}
+
+          {/* Trading Scenarios */}
+          {ts && (
+            <div className="pt-4 space-y-4">
+              {filteredKeyLevels.length > 0 && (
+                <div>
+                  <h4 className="text-xs font-medium uppercase tracking-wider text-muted-foreground mb-2">
+                    {t("modal.keyPriceLevels")}
+                  </h4>
+                  <dl className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2.5">
+                    {filteredKeyLevels.map(([key, value]) => {
+                      const text =
+                        typeof value === "number"
+                          ? formatCurrencyUtil(value, market, language as "ko" | "en")
+                          : String(value)
+                      const isProse = text.length > 22
+                      return (
+                        <div key={key} className={isProse ? "col-span-2 sm:col-span-3" : ""}>
+                          <dt className="text-[11px] text-muted-foreground">
+                            {formatKeyLevelLabel(key)}
+                          </dt>
+                          <dd
+                            className={`text-[13px] text-foreground mt-0.5 ${
+                              isProse ? "leading-relaxed" : "font-mono tabular-nums"
+                            }`}
+                          >
+                            {text}
+                          </dd>
+                        </div>
+                      )
+                    })}
+                  </dl>
+                </div>
+              )}
+
+              {ts.hold_conditions && ts.hold_conditions.length > 0 && (
+                <div>
+                  <h4 className="text-xs font-medium uppercase tracking-wider text-muted-foreground mb-1.5">
+                    {t("modal.holdConditions")}
+                  </h4>
+                  <ul className="space-y-1.5">
+                    {ts.hold_conditions.map((cond, idx) => (
+                      <li key={idx} className="text-[13px] text-foreground/90 flex items-start gap-2">
+                        <Check className="size-3.5 text-success shrink-0 mt-0.5" aria-hidden="true" />
+                        <span className="flex-1 leading-relaxed">{cond}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {ts.sell_triggers && ts.sell_triggers.length > 0 && (
+                <div>
+                  <h4 className="text-xs font-medium uppercase tracking-wider text-muted-foreground mb-1.5">
+                    {t("modal.sellTriggers")}
+                  </h4>
+                  <ul className="space-y-1.5">
+                    {ts.sell_triggers.map((trig, idx) => (
+                      <li key={idx} className="text-[13px] text-foreground/90 flex items-start gap-2">
+                        <AlertTriangle className="size-3.5 text-destructive shrink-0 mt-0.5" aria-hidden="true" />
+                        <span className="flex-1 leading-relaxed">{trig}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {ts.portfolio_context && (
+                <InspectorSection label={t("modal.portfolioContext")}>
+                  {ts.portfolio_context}
+                </InspectorSection>
+              )}
+            </div>
+          )}
+
+          {/* Context */}
+          {(scenario?.valuation_analysis ||
+            scenario?.sector_outlook ||
+            scenario?.portfolio_analysis ||
+            scenario?.market_condition) && (
+            <div className="pt-4 space-y-3">
+              {scenario.valuation_analysis && (
+                <InspectorSection label={t("modal.valuationAnalysis")}>
+                  {scenario.valuation_analysis}
+                </InspectorSection>
+              )}
+              {scenario.sector_outlook && (
+                <InspectorSection label={t("modal.sectorOutlook")}>
+                  {scenario.sector_outlook}
+                </InspectorSection>
+              )}
+              {scenario.portfolio_analysis && (
+                <InspectorSection label={t("modal.portfolioAnalysis")}>
+                  {scenario.portfolio_analysis}
+                </InspectorSection>
+              )}
+              {scenario.market_condition && (
+                <InspectorSection label={t("trading.pastMarketCondition")}>
+                  {!scenario.market_condition.includes(" ")
+                    ? formatRegimeLabel(scenario.market_condition)
+                    : scenario.market_condition}
+                </InspectorSection>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="px-6 py-3 border-t border-border/80 flex items-center justify-end shrink-0 bg-background">
+          <Button variant="secondary" size="sm" className="h-7 text-xs" onClick={onClose}>
+            {t("modal.close")}
+          </Button>
+        </div>
+      </SheetContent>
+    </Sheet>
   )
 }

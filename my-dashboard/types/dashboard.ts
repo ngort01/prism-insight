@@ -75,22 +75,38 @@ export interface Holding {
   average_entry?: number
   add_count?: number
   slot_profit_rate?: number
+  trigger_type?: string
+  trigger_mode?: string
   scenario?: {
     portfolio_analysis?: string
     valuation_analysis?: string
     sector_outlook?: string
     buy_score?: number
+    effective_score?: number
     min_score?: number
     decision?: string
+    entry_price?: number
     target_price?: number
     stop_loss?: number
+    expected_return_pct?: number
+    expected_loss_pct?: number
+    risk_reward_ratio?: number
     investment_period?: string
+    allocation?: number
+    allocation_label?: string
+    entry_checklist_passed?: number
+    rejection_reason?: string
     rationale?: string
     sector?: string
     market_condition?: string
+    market_pulse?: string
     max_portfolio_size?: string
+    fundamental_check?: { all_passed?: boolean; [key: string]: unknown }
+    momentum_signal_count?: number
+    additional_confirmation_count?: number
     trading_scenarios?: {
       key_levels?: Record<string, any>
+      add_scenarios?: string[]
       sell_triggers?: string[]
       hold_conditions?: string[]
       portfolio_context?: string
@@ -118,7 +134,17 @@ export interface Trade {
     stop_loss?: number
     investment_period?: string
     sector?: string
+    portfolio_analysis?: string
+    valuation_analysis?: string
+    sector_outlook?: string
+    market_condition?: string
     rationale?: string
+    trading_scenarios?: {
+      key_levels?: Record<string, any>
+      sell_triggers?: string[]
+      hold_conditions?: string[]
+      portfolio_context?: string
+    }
   }
 }
 
@@ -129,13 +155,16 @@ export interface WatchlistStock {
   current_price: number
   analyzed_date: string
   buy_score: number
-  min_score: number
+  min_score?: number
   decision: string
   skip_reason: string
-  target_price: number
-  stop_loss: number
-  investment_period: string
-  sector: string
+  target_price?: number
+  stop_loss?: number
+  investment_period?: string
+  sector?: string
+  trigger_type?: string
+  trigger_mode?: string
+  market_cap?: number
   portfolio_analysis?: string
   valuation_analysis?: string
   sector_outlook?: string
@@ -143,7 +172,8 @@ export interface WatchlistStock {
   rationale?: string
   max_portfolio_size?: string
   trading_scenarios?: {
-    key_levels?: Record<string, string>
+    key_levels?: Record<string, any>
+    add_scenarios?: string[]
     sell_triggers?: string[]
     hold_conditions?: string[]
     portfolio_context?: string
@@ -153,17 +183,29 @@ export interface WatchlistStock {
     valuation_analysis?: string
     sector_outlook?: string
     buy_score?: number
+    effective_score?: number
     min_score?: number
     decision?: string
+    entry_price?: number
     target_price?: number
     stop_loss?: number
+    expected_return_pct?: number
+    expected_loss_pct?: number
+    risk_reward_ratio?: number
     investment_period?: string
+    entry_checklist_passed?: number
+    rejection_reason?: string
     rationale?: string
     sector?: string
     market_condition?: string
+    market_pulse?: string
     max_portfolio_size?: string
+    fundamental_check?: { all_passed?: boolean; [key: string]: unknown }
+    momentum_signal_count?: number
+    additional_confirmation_count?: number
     trading_scenarios?: {
-      key_levels?: Record<string, string>
+      key_levels?: Record<string, any>
+      add_scenarios?: string[]
       sell_triggers?: string[]
       hold_conditions?: string[]
       portfolio_context?: string

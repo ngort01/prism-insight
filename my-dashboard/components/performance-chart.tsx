@@ -1,7 +1,6 @@
 "use client"
 
 import { useMemo, useState } from "react"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import {
   Area,
   ComposedChart,
@@ -106,16 +105,14 @@ export function PerformanceChart({ data, prismPerformance = [], market = "KR" }:
 
   if (seasonRows.length === 0) {
     return (
-      <Card className="gap-0 py-0 rounded-lg shadow-none">
-        <CardHeader className="px-5 pt-4 pb-3">
-          <CardTitle className="text-sm font-medium">{title}</CardTitle>
-        </CardHeader>
-        <CardContent className="px-5 pb-5">
-          <div className="flex items-center justify-center h-[240px] text-sm text-muted-foreground">
-            {ko ? "데이터가 없습니다." : "No data available."}
-          </div>
-        </CardContent>
-      </Card>
+      <section className="rounded-lg border border-border/80 bg-card/30">
+        <div className="px-4 py-3 border-b border-border/70">
+          <h2 className="text-sm font-semibold tracking-tight text-foreground">{title}</h2>
+        </div>
+        <div className="px-4 py-5 flex items-center justify-center h-[200px] text-sm text-muted-foreground">
+          {ko ? "데이터가 없습니다." : "No data available."}
+        </div>
+      </section>
     )
   }
 
@@ -129,16 +126,16 @@ export function PerformanceChart({ data, prismPerformance = [], market = "KR" }:
 
   return (
     <div className="space-y-3">
-      <Card className="gap-0 py-0 rounded-lg shadow-none">
-        <CardHeader className="px-5 pt-4 pb-0">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="space-y-2 min-w-0">
-              <CardTitle className="text-sm font-medium">
+      <section className="rounded-lg border border-border/80 bg-card/30 overflow-hidden">
+        <div className="px-4 pt-3.5 pb-2 border-b border-border/60">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1.5 min-w-0">
+              <h2 className="text-sm font-semibold tracking-tight text-foreground">
                 {title}{" "}
                 <span className="font-normal text-muted-foreground">
                   ({seasonInfo.seasonName}{range === "ALL" ? "" : ` · ${range}`})
                 </span>
-              </CardTitle>
+              </h2>
               <dl className="flex flex-wrap gap-x-5 gap-y-1 text-xs">
                 <div className="flex items-baseline gap-1.5">
                   <dt className="flex items-center gap-1.5 text-muted-foreground">
@@ -177,7 +174,7 @@ export function PerformanceChart({ data, prismPerformance = [], market = "KR" }:
                   onClick={() => setRange(r.key)}
                   aria-pressed={range === r.key}
                   className={`px-2.5 py-0.5 rounded text-xs font-mono transition-colors ${
-                    range === r.key ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
+                    range === r.key ? "bg-secondary text-foreground font-medium" : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
                   {r.key === "ALL" ? (ko ? "전체" : "All") : r.key}
@@ -185,9 +182,9 @@ export function PerformanceChart({ data, prismPerformance = [], market = "KR" }:
               ))}
             </div>
           </div>
-        </CardHeader>
-        <CardContent className="px-2 pb-3 pt-2">
-          <ResponsiveContainer width="100%" height={640}>
+        </div>
+        <div className="px-2 pb-3 pt-2">
+          <ResponsiveContainer width="100%" height={320}>
             <ComposedChart data={chartRows} margin={{ top: 8, right: 24, bottom: 0, left: 0 }}>
               <defs>
                 <linearGradient id="prismFill" x1="0" y1="0" x2="0" y2="1">
@@ -247,8 +244,8 @@ export function PerformanceChart({ data, prismPerformance = [], market = "KR" }:
               ? "PRISM은 매도 완료한 거래의 누적 실현 수익(시작 자금 대비 %p), 지수는 시즌 시작일 대비 등락률입니다. 기간을 바꾸면 그 시작일 기준으로 다시 계산합니다."
               : "PRISM is cumulative realized return on starting capital (%p); indices are change since season start. Changing the range rebases all lines to that range's first day."}
           </p>
-        </CardContent>
-      </Card>
+        </div>
+      </section>
 
       <IndexCharts data={sortedData} market={market} />
     </div>
@@ -288,23 +285,21 @@ function IndexCharts({ data, market = "KR" }: { data: MarketCondition[]; market?
         const max = Math.max(...values)
         const pad = (max - min) * 0.05
         return (
-          <Card key={name} className="gap-0 py-0 rounded-lg shadow-none">
-            <CardHeader className="px-5 pt-4 pb-0">
-              <div className="flex items-baseline justify-between gap-3">
-                <CardTitle className="text-sm font-medium">
-                  {name} <span className="font-normal text-muted-foreground">{t("chart.index")}</span>
-                </CardTitle>
-                <div className="text-right">
-                  <span className="font-serif text-xl tabular-nums">{formatNumber(current)}</span>{" "}
-                  <span className={`text-xs font-mono tabular-nums ${toneClass(change)}`}>
-                    {change >= 0 ? "+" : "−"}
-                    {formatNumber(Math.abs(change))} ({signed(pct)})
-                  </span>
-                </div>
+          <section key={name} className="rounded-lg border border-border/80 bg-card/30 overflow-hidden">
+            <div className="px-4 pt-3 pb-1 flex items-baseline justify-between gap-3">
+              <h3 className="text-sm font-medium text-foreground">
+                {name} <span className="font-normal text-muted-foreground">{t("chart.index")}</span>
+              </h3>
+              <div className="text-right font-mono tabular-nums">
+                <span className="text-base font-semibold text-foreground">{formatNumber(current)}</span>{" "}
+                <span className={`text-xs ${toneClass(change)}`}>
+                  {change >= 0 ? "+" : "−"}
+                  {formatNumber(Math.abs(change))} ({signed(pct)})
+                </span>
               </div>
-            </CardHeader>
-            <CardContent className="px-2 pb-3 pt-2">
-              <ResponsiveContainer width="100%" height={150}>
+            </div>
+            <div className="px-2 pb-2 pt-1">
+              <ResponsiveContainer width="100%" height={110}>
                 <LineChart data={rows} margin={{ top: 4, right: 24, bottom: 0, left: 0 }}>
                   <CartesianGrid vertical={false} stroke="var(--border)" />
                   <XAxis
@@ -335,13 +330,13 @@ function IndexCharts({ data, market = "KR" }: { data: MarketCondition[]; market?
                     }}
                     labelStyle={{ color: "var(--muted-foreground)" }}
                     itemStyle={{ color: "var(--popover-foreground)" }}
-                    formatter={(value: number) => [formatNumber(value), name]}
+                    formatter={(value) => [formatNumber(Number(value ?? 0)), name]}
                   />
                   <Line type="monotone" dataKey="value" stroke="var(--foreground)" strokeOpacity={0.8} strokeWidth={1.5} dot={false} activeDot={{ r: 3 }} isAnimationActive={false} />
                 </LineChart>
               </ResponsiveContainer>
-            </CardContent>
-          </Card>
+            </div>
+          </section>
         )
       })}
     </div>
