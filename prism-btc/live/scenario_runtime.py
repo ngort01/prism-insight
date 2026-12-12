@@ -169,7 +169,7 @@ class ScenarioRuntime:
                  calculated_review_enabled=False, calculated_review_propose=None,
                  research_review_mode="legacy", entry_contract_enabled=False, pending_renewal_enabled=False,
                  entry_goal_enabled=False, convergence_entry_enabled=False, approved_rearm_enabled=False,
-                 opposed_entry_room_ratio=None, pre_target_protection=None):
+                 opposed_entry_room_ratio=None, pre_target_protection=None, prepared_reaction_room_enabled=False, first_close_slots=0):
         if type(entry_goal_enabled) is not bool or (entry_goal_enabled and
                 (not entry_contract_enabled or not calculated_review_enabled)):
             raise ValueError('entry_goal_requires_calculated_contract')
@@ -177,6 +177,7 @@ class ScenarioRuntime:
         self.approved_rearm_enabled = approved_rearm_enabled is True
         self.opposed_entry_room_ratio = opposed_entry_room_ratio
         self.pre_target_protection = pre_target_protection
+        self.first_close_slots = first_close_slots if pre_target_protection is not None and calculated_review_enabled else 0
         if type(convergence_entry_enabled) is not bool:
             raise ValueError('convergence_entry_flag_must_be_bool')
         self.convergence_entry_enabled = convergence_entry_enabled
@@ -201,6 +202,7 @@ class ScenarioRuntime:
         if research_review_mode != "legacy" and not calculated_review_enabled:
             raise ValueError("allocation_review_requires_explicit_enable")
         self.research_review_mode = research_review_mode
+        self.prepared_reaction_room_enabled = prepared_reaction_room_enabled is True
         if type(calculated_review_enabled) is not bool:
             raise ValueError("calculated_review_flag_must_be_bool")
         if calculated_review_enabled and not callable(calculated_review_propose):
@@ -1022,7 +1024,8 @@ class ScenarioRuntime:
                     from live.scenario_preview import response_contract
                     from live.scenario_review_guard import guard_rejected_review
                     rejected = guard_rejected_review(snap, ctx, response_contract(ctx), review_envelope,
-                        bindings=review_bindings, research_mode=self.research_review_mode)
+                        bindings=review_bindings, research_mode=self.research_review_mode,
+                        prepared_reaction_room_enabled=self.prepared_reaction_room_enabled)
                     # No selected payload, recovery assessment, review, permit,
                     # intent or cancellation authority is created on this path.
                     return dict(status="rejected_no_action", reason="economic_rejection",
@@ -1093,7 +1096,8 @@ class ScenarioRuntime:
                     if review_policy_binding(research_mode=self.research_review_mode) != review_bindings:
                         raise ValueError("review_policy_changed")
                     guarded = guard_review(snap, ctx, response_contract(ctx), review_envelope,
-                                           fresh, bindings=review_bindings, research_mode=self.research_review_mode)
+                                           fresh, bindings=review_bindings, research_mode=self.research_review_mode,
+                                           prepared_reaction_room_enabled=self.prepared_reaction_room_enabled)
                     payload, validated = guarded["payload"], guarded["validated"]
                     self._record_calculated_review(slot, dict(kind="FRESH_REVIEW_RECEIPT",
                                                              receipt=guarded["receipt"]))
@@ -1161,7 +1165,8 @@ class ScenarioRuntime:
                     # post-validation deadline check below bounds this capture.
                     final_guard = guard_review(snap,ctx,response_contract(ctx),review_envelope,
                                                commit_context,bindings=review_bindings,
-                                               research_mode=self.research_review_mode)
+                                               research_mode=self.research_review_mode,
+                                               prepared_reaction_room_enabled=self.prepared_reaction_room_enabled)
                     self._assert_calculated_review_time(review_envelope,ctx,commit_context,payload,
                                                         observed_at=commit_at)
                     # Pure verification has real latency too. Advance once after
@@ -1211,6 +1216,9 @@ class ScenarioRuntime:
                                                  observed_at=commit_at if self.calculated_review_enabled else None,
                                                  persisted_proposal_json=persisted_proposal_json)
                     profit_reason = None
+                    if self.first_close_slots and state["active"]:
+                        from live.scenario_profit_protection import first_close_bar
+                        profit_bar = first_close_bar(state["active"], snap, self.first_close_slots, slot) or profit_bar
                     if profit_bar is not None and state["active"]:
                         from live.scenario_profit_protection import apply
                         profit_reason = apply(self, state, fresh, profit_bar, self.pre_target_protection)
@@ -1242,6 +1250,12 @@ class ScenarioRuntime:
                         "created_at": commit_at if self.calculated_review_enabled else self.clock(), "expires_at": validated["expires_at"],
                         "stop_policy": {"version": 1, "initial_hard_stop": validated["hard_stop"],
                                         "initial_action_id": validated["action_id"]}}
+                    if self.first_close_slots and not handoff and not probe:
+                        from live.scenario_profit_protection import bind_entry_fees, first_close_anchor
+                        anchor = first_close_anchor(snap, validated)
+                        if anchor:
+                            bind_entry_fees(anchor, self.broker, ctx, fresh, commit_at)
+                            state["active"]["first_close_anchor"] = anchor
                     if fresh.get("entry_contract_version") in (1, 2):
                         from live.scenario_entry_goal import plan_goal
                         state["active"]["entry_contract"] = bind_contract(payload["entry_contract"], validated,

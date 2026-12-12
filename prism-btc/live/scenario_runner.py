@@ -22,7 +22,7 @@ from live.scenario_provenance import run_capture
 from live.scenario_protection_cycle import run_protection_cycle
 from live.scenario_ledger import forward_run
 
-from live.scenario_demo_policy import (CALCULATED_REVIEW_MODE, broker_flags,
+from live.scenario_demo_policy import (CALCULATED_REVIEW_MODE, PREPARED_REACTION_ROOM_ENABLED, broker_flags,
                                        decision_protection_options, runtime_flags)
 
 def operational_propose(*args, **kwargs):
@@ -38,7 +38,7 @@ def operational_calculated_propose(snapshot, context, *, record):
     from live.scenario_review_adapter import make_calculated_review_proposer
     return make_calculated_review_proposer(generate=generate_scenario, clock=time.time,
         research_mode=CALCULATED_REVIEW_MODE,
-        prepared_reaction_room_enabled=True)(snapshot, context, record=record)
+        prepared_reaction_room_enabled=PREPARED_REACTION_ROOM_ENABLED)(snapshot, context, record=record)
 
 
 _FAILURE_STAGES = {"database_init", "control", "broker_init", "activation", "run", "model_input_preparation"}
@@ -48,12 +48,13 @@ _ERROR_TYPES = {"Exception", "ValueError", "RuntimeError", "PermissionError", "T
 
 def run_once(conn, broker, *, execute=False, protect_only=False,
              snapshot=collect_snapshot, proposal=propose, calculated_review=False, entry_contract_enabled=False,
-             convergence_entry_enabled=False, opposed_entry_room_ratio=None, pre_target_protection=None):
+             convergence_entry_enabled=False, opposed_entry_room_ratio=None, pre_target_protection=None, first_close_slots=0):
     with run_capture(conn):
         return _run_once(conn, broker, execute=execute, protect_only=protect_only,
                          snapshot=snapshot, proposal=proposal, calculated_review=calculated_review,
                          entry_contract_enabled=entry_contract_enabled, convergence_entry_enabled=convergence_entry_enabled,
-                         opposed_entry_room_ratio=opposed_entry_room_ratio, pre_target_protection=pre_target_protection)
+                         opposed_entry_room_ratio=opposed_entry_room_ratio, pre_target_protection=pre_target_protection,
+                         first_close_slots=first_close_slots)
 
 
 def _provider_retry_at(conn, now):
@@ -86,7 +87,7 @@ def _provider_retry_at(conn, now):
 
 def _run_once(conn, broker, *, execute=False, protect_only=False,
               snapshot=collect_snapshot, proposal=propose, calculated_review=False, entry_contract_enabled=False,
-             convergence_entry_enabled=False, opposed_entry_room_ratio=None, pre_target_protection=None):
+             convergence_entry_enabled=False, opposed_entry_room_ratio=None, pre_target_protection=None, first_close_slots=0):
     if type(convergence_entry_enabled) is not bool:
         raise ValueError('convergence_entry_flag_must_be_bool')
     if convergence_entry_enabled:
@@ -125,8 +126,9 @@ def _run_once(conn, broker, *, execute=False, protect_only=False,
         **runtime_flags(calculated_review=calculated_review, entry_contract_enabled=entry_contract_enabled,
                         convergence_entry_enabled=convergence_entry_enabled),
         calculated_review_enabled=calculated_review,
+        prepared_reaction_room_enabled=calculated_review and PREPARED_REACTION_ROOM_ENABLED,
         opposed_entry_room_ratio=opposed_entry_room_ratio,
-        pre_target_protection=pre_target_protection,
+        pre_target_protection=pre_target_protection, first_close_slots=first_close_slots,
         calculated_review_propose=operational_calculated_propose if calculated_review else None,
         research_review_mode=CALCULATED_REVIEW_MODE if calculated_review else "legacy")
     return runtime.tick()

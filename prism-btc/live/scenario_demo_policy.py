@@ -4,16 +4,22 @@ from core.scenario_opposed_entry import configured_room_ratio
 from live.scenario_profit_protection import settings
 
 CALCULATED_REVIEW_MODE = "economic-reject-calculated-v1"
+PREPARED_REACTION_ROOM_ENABLED = True
 OPERATIONAL_REPLAY_PROFILE = "operational-demo-v1"
 SETTING_KEYS = (
     "BTC_OPPOSED_ENTRY_ROOM_R",
     "BTC_PRE_TARGET_PROTECTION_TRIGGER_R",
     "BTC_PRE_TARGET_PROTECTION_EXIT_SLIPPAGE_BPS",
+    "BTC_PRE_TARGET_FIRST_CLOSE_SLOTS",
 )
 
 
 def decision_protection_options(environment):
+    raw = environment.get("BTC_PRE_TARGET_FIRST_CLOSE_SLOTS") or "0"
+    if raw not in {str(n) for n in range(7)}:
+        raise ValueError("invalid_pre_target_first_close_slots")
     return dict(
+        first_close_slots=int(raw),
         opposed_entry_room_ratio=configured_room_ratio(environment.get(SETTING_KEYS[0])),
         pre_target_protection=settings(environment),
     )
