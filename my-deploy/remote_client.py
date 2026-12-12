@@ -112,6 +112,8 @@ def main() -> int:
     ctx.add_argument("--ticker", default="", help="Filter by ticker symbol")
     ctx.add_argument("--decision", default="", help="Filter candidates by decision (BUY|WATCH|SKIP)")
     ctx.add_argument("--no-triggers", action="store_true", help="Omit trigger_results_us.json payload")
+    ctx.add_argument("--no-market-gate", action="store_true", help="Omit live US market regime & buy-gate status")
+    ctx.add_argument("--refresh-market-gate", action="store_true", help="Bypass 15m cache for US market gate status")
     ctx.add_argument("--output", default="", help="Optional path to save JSON output")
 
     post = sub.add_parser("post-decisions", help="Submit AI decisions JSON file to remote SQLite")
@@ -139,6 +141,8 @@ def main() -> int:
                 "ticker": args.ticker,
                 "decision": args.decision,
                 "include_triggers": "false" if args.no_triggers else "true",
+                "include_market_gate": "false" if args.no_market_gate else "true",
+                "refresh_market_gate": "true" if args.refresh_market_gate else "false",
             },
         )
         text = json.dumps(res, indent=2, ensure_ascii=False)

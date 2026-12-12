@@ -28,6 +28,8 @@ services:
       - US_SCREENING_UNIVERSE=${US_SCREENING_UNIVERSE:-major_indices}
       - AUTO_CLOSE_PAPER_POSITIONS=${AUTO_CLOSE_PAPER_POSITIONS:-true}
       - DASHBOARD_DATA_DIR=/data/dashboard
+      - CANDIDATE_LEDGER_ENABLED=${CANDIDATE_LEDGER_ENABLED:-true}
+      - CANDIDATE_LEDGER_DB=${CANDIDATE_LEDGER_DB:-/data/runtime/candidate_ledger.sqlite}
       - PRISM_AGENT_API_PORT=${PRISM_AGENT_API_PORT:-8787}
     volumes:
       - prism-data:/data

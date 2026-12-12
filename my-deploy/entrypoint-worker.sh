@@ -2,7 +2,7 @@
 set -euo pipefail
 
 DATA_ROOT="${PRISM_DATA_ROOT:-/data}"
-mkdir -p "${DATA_ROOT}/dashboard" "${DATA_ROOT}/backups" "${DATA_ROOT}/logs"
+mkdir -p "${DATA_ROOT}/dashboard" "${DATA_ROOT}/backups" "${DATA_ROOT}/logs" "${DATA_ROOT}/runtime"
 
 # Ensure SQLite DB and trigger results live on the persistent volume while
 # upstream scripts continue reading them from /app/ without code edits.

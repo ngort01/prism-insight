@@ -15,16 +15,19 @@ Endpoints:
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import os
 import sqlite3
 import sys
 import threading
+import time
 from datetime import datetime, timedelta
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -46,7 +49,11 @@ logger = logging.getLogger("prism.agent_api")
 MAX_BODY_BYTES = 1_048_576  # 1 MiB
 MAX_SLOTS = 10
 MAX_SAME_SECTOR = 3
+MARKET_GATE_CACHE_TTL_SECONDS = int(os.environ.get("PRISM_MARKET_GATE_CACHE_TTL", "900"))
 _WRITE_LOCK = threading.Lock()
+_MARKET_GATE_LOCK = threading.Lock()
+_MARKET_GATE_CACHE: tuple[float, dict[str, Any]] | None = None
+_US_DATA_PREFETCH_MOD: Any = None
 
 
 def _db_path() -> Path:
@@ -201,6 +208,171 @@ def build_health() -> dict[str, Any]:
     }
 
 
+def _load_us_data_prefetch() -> Any:
+    """Load prism-us/cores/data_prefetch.py without shadowing root cores.* packages."""
+    global _US_DATA_PREFETCH_MOD
+    if _US_DATA_PREFETCH_MOD is not None:
+        return _US_DATA_PREFETCH_MOD
+    path = PROJECT_ROOT / "prism-us" / "cores" / "data_prefetch.py"
+    spec = importlib.util.spec_from_file_location("_prism_us_data_prefetch", str(path))
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Could not load US data_prefetch from {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    _US_DATA_PREFETCH_MOD = mod
+    return mod
+
+
+def _round_opt(val: Any, digits: int = 4) -> float | None:
+    num = _safe_float(val)
+    return round(num, digits) if num is not None else None
+
+
+def build_us_market_gate(force_refresh: bool = False) -> dict[str, Any]:
+    """Compute live US market regime, distribution days, and production buy-gate flags (fail-open, TTL-cached)."""
+    global _MARKET_GATE_CACHE
+    now_mono = time.monotonic()
+    with _MARKET_GATE_LOCK:
+        if (
+            not force_refresh
+            and _MARKET_GATE_CACHE is not None
+            and (now_mono - _MARKET_GATE_CACHE[0]) < MARKET_GATE_CACHE_TTL_SECONDS
+        ):
+            return dict(_MARKET_GATE_CACHE[1])
+
+    try:
+        import yfinance as yf
+
+        from cores import buy_gate, regime_policy
+        from prism_core import deceptive_bull, entry_score_policy, sideways_from_bull
+
+        us_dp = _load_us_data_prefetch()
+        spx_df = yf.Ticker("^GSPC").history(period="1y", auto_adjust=False)
+        ndx_df = yf.Ticker("^IXIC").history(period="1y", auto_adjust=False)
+        vix_df = yf.Ticker("^VIX").history(period="1y", auto_adjust=False)
+
+        regime_res = us_dp._compute_us_regime(spx_df, ndx_df, vix_df)
+        idx_summary = regime_res.get("index_summary") or {}
+        computed_regime = regime_res.get("market_regime")
+        dist_days = idx_summary.get("distribution_days")
+        effective_regime, dist_caution = buy_gate.effective_buy_regime(computed_regime, dist_days)
+        rule = buy_gate.REGIME_RULES.get(effective_regime or "") or {}
+        score_policy = entry_score_policy.evaluate_entry_score_policy(
+            buy_score=0,
+            llm_min_score=0,
+            market_regime=computed_regime,
+            pulse_state=None,
+            decision=None,
+            effective_regime=effective_regime,
+            distribution_caution=dist_caution,
+            rule_min_score=float(rule.get("min_score", 0)),
+        )
+
+        # Individual index distribution counts for transparency alongside dual-index production count
+        def _to_bars(df: Any) -> list[Any]:
+            if df is None or df.empty:
+                return []
+            return [
+                SimpleNamespace(
+                    date=str(ts)[:10],
+                    close=float(r["Close"]),
+                    volume=float(r["Volume"]),
+                    high=float(r["High"]),
+                    low=float(r["Low"]),
+                    open=float(r["Open"]),
+                )
+                for ts, r in df.sort_index().iterrows()
+            ]
+
+        spx_dist = regime_policy.replay_distribution_days(_to_bars(spx_df))
+        ndx_dist = regime_policy.replay_distribution_days(_to_bars(ndx_df))
+
+        labels = us_dp.us_regime_labels_before()
+        closes = getattr(labels, "index_closes", None)
+        last_label = labels[-1] if labels else None
+
+        sfb_flag = sideways_from_bull.sideways_from_bull(labels)
+        ext_measure = deceptive_bull.extended_bull_measure()
+        ext_gap_min = deceptive_bull.extended_bull_min_ma200_gap()
+        ext_flag = (
+            deceptive_bull.extended_bull_ma200(last_label, closes, ext_gap_min)
+            if ext_measure == "ma200"
+            else deceptive_bull.extended_bull(
+                last_label, closes, deceptive_bull.EXTENDED_BULL_SESSIONS, deceptive_bull.extended_bull_min_return()
+            )
+        )
+        index_vs_ma200 = deceptive_bull.index_ma200_gap(closes)
+        index_ret_120d = deceptive_bull.index_return(closes)
+        bear_rally_flag = deceptive_bull.bear_rally(last_label, closes)
+        _, ma200_change_20 = deceptive_bull.long_bear_measures(closes)
+        long_bear_flag = deceptive_bull.long_bear(closes)
+        sustained_bear_flag = deceptive_bull.sustained_bear(closes)
+
+        active_blocks: list[str] = []
+        if sfb_flag is True and "US" in buy_gate.sideways_from_bull_markets():
+            active_blocks.append("sideways_from_bull_first_buy")
+        if ext_flag is True and "US" in buy_gate.extended_bull_markets():
+            active_blocks.append("extended_bull_first_buy")
+        if bear_rally_flag is True and "US" in buy_gate.bear_rally_markets():
+            active_blocks.append("bear_rally_first_buy")
+        if sustained_bear_flag is True and "US" in buy_gate.sustained_bear_markets():
+            active_blocks.append("sustained_bear_buy")
+
+        as_of_date = str(spx_df.sort_index().index[-1])[:10] if spx_df is not None and not spx_df.empty else None
+
+        result: dict[str, Any] = {
+            "available": True,
+            "computed_at": datetime.now().isoformat(timespec="seconds"),
+            "as_of_date": as_of_date,
+            "computed_regime": computed_regime,
+            "effective_regime": effective_regime,
+            "regime_confidence": regime_res.get("regime_confidence"),
+            "distribution_days": dist_days,
+            "distribution_caution": dist_caution,
+            "pulse_index_mode": regime_policy.us_pulse_index_mode(),
+            "sp500_distribution_days": spx_dist,
+            "nasdaq_distribution_days": ndx_dist,
+            "sp500_current": idx_summary.get("sp500_current"),
+            "sp500_20d_ma": idx_summary.get("sp500_20d_ma"),
+            "sp500_50d_ma": idx_summary.get("sp500_50d_ma"),
+            "sp500_200d_ma": idx_summary.get("sp500_200d_ma"),
+            "sp500_4w_change_pct": idx_summary.get("sp500_4w_change_pct"),
+            "vix_current": idx_summary.get("vix_current"),
+            "vix_level": idx_summary.get("vix_level"),
+            "rules": {
+                "required_score_floor": int(score_policy["required_score"]),
+                "rule_min_score": rule.get("min_score"),
+                "rr_floor": rule.get("rr_floor"),
+                "max_loss_pct": rule.get("max_loss_pct"),
+                "min_momentum": rule.get("min_momentum"),
+                "min_confirmation": rule.get("min_confirmation"),
+            },
+            "flags": {
+                "sideways_from_bull": sfb_flag,
+                "extended_bull": ext_flag,
+                "extended_bull_measure": ext_measure,
+                "extended_bull_min_ma200_gap": ext_gap_min,
+                "index_vs_ma200": _round_opt(index_vs_ma200, 4),
+                "index_return_120d": _round_opt(index_ret_120d, 4),
+                "bear_rally": bear_rally_flag,
+                "index_ma200_change_20": _round_opt(ma200_change_20, 4),
+                "long_bear": long_bear_flag,
+                "sustained_bear": sustained_bear_flag,
+            },
+            "active_blocks": active_blocks,
+        }
+        with _MARKET_GATE_LOCK:
+            _MARKET_GATE_CACHE = (time.monotonic(), result)
+        return dict(result)
+    except Exception as exc:  # noqa: BLE001 - fail-open so /context stays available
+        logger.warning("Failed to compute US market gate status: %s", exc)
+        return {
+            "available": False,
+            "computed_at": datetime.now().isoformat(timespec="seconds"),
+            "error": str(exc),
+        }
+
+
 def build_context(params: dict[str, list[str]]) -> dict[str, Any]:
     date_filter = (params.get("date") or [""])[0].strip()
     ticker_filter = (params.get("ticker") or [""])[0].strip().upper()
@@ -211,6 +383,16 @@ def build_context(params: dict[str, list[str]]) -> dict[str, Any]:
         "0",
         "false",
         "no",
+    }
+    include_market_gate = ((params.get("include_market_gate") or ["true"])[0]).lower() not in {
+        "0",
+        "false",
+        "no",
+    }
+    refresh_market_gate = ((params.get("refresh_market_gate") or ["false"])[0]).lower() in {
+        "1",
+        "true",
+        "yes",
     }
 
     since_date = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
@@ -329,6 +511,7 @@ def build_context(params: dict[str, list[str]]) -> dict[str, Any]:
             "sector_counts": sector_counts,
             "held_tickers": sorted(set(held_tickers)),
         },
+        "market_gate": build_us_market_gate(force_refresh=refresh_market_gate) if include_market_gate else None,
         "latest_triggers": _load_latest_triggers() if include_triggers else None,
         "candidates": candidates,
         "holdings": holdings,

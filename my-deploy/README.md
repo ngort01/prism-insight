@@ -14,6 +14,7 @@ Two-service Docker Compose stack for running the **LLM-free US PRISM worker** an
    - `PRISM_US_MARKET_DATA_SOURCES=yfinance`
    - `US_SCREENING_UNIVERSE=major_indices`
    - `AUTO_CLOSE_PAPER_POSITIONS=true` (auto-closes paper positions in SQLite when `stop_loss` or `target_price` is hit)
+   - `CANDIDATE_LEDGER_ENABLED=true` and `CANDIDATE_LEDGER_DB=/data/runtime/candidate_ledger.sqlite` (persists candidate ledger + screening input replay snapshots on `/data`; set `CANDIDATE_LEDGER_ENABLED=false` to disable)
    - `PRISM_API_TOKEN=<random-secret>` (recommended Bearer token for `/api/agent/*` read + write-back API; fails closed with `503` if unset)
    - `PRISM_API_AUTH_MODE=bearer` (set to `cloudflare_only` only if you intentionally rely solely on Cloudflare Access with no Bearer token)
 7. Click **Deploy**.
@@ -27,7 +28,7 @@ Two-service Docker Compose stack for running the **LLM-free US PRISM worker** an
 | Method | Path | Purpose |
 | :--- | :--- | :--- |
 | `GET` | `/api/agent/health` | DB/trigger status and row counts |
-| `GET` | `/api/agent/context` | Latest `trigger_results_us.json`, recent cronjob candidates, holdings, watchlist, trade history, and portfolio limits (`?date=`, `?days=14`, `?ticker=`, `?decision=`, `?limit=100`) |
+| `GET` | `/api/agent/context` | Latest `trigger_results_us.json`, live US market regime & production buy-gate flags (`market_gate`, 15m TTL cache), recent cronjob candidates, holdings, watchlist, trade history, and portfolio limits (`?date=`, `?days=14`, `?ticker=`, `?decision=`, `?limit=100`, `?include_market_gate=true`, `?refresh_market_gate=false`) |
 | `POST` | `/api/agent/decisions` | Write back AI `buy` / `watch` / `skip` / `sell` / `hold_review` decisions to SQLite and immediately refresh `us_dashboard_data_en.json` |
 | `POST` | `/api/agent/export` | Re-export `us_dashboard_data_en.json` on demand |
 
