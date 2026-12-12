@@ -13,7 +13,8 @@ Two-service Docker Compose stack for running the **LLM-free US PRISM worker** an
    - `TZ=America/New_York`
    - `PRISM_US_MARKET_DATA_SOURCES=yfinance`
    - `US_SCREENING_UNIVERSE=major_indices`
-   - `AUTO_CLOSE_PAPER_POSITIONS=true` (auto-closes paper positions in SQLite when `stop_loss` or `target_price` is hit)
+   - `AUTO_CLOSE_PAPER_POSITIONS=true` (auto-closes paper positions in SQLite when `stop_loss` is breached)
+   - `AUTO_CLOSE_ON_TARGET=false` (O'Neil default: logs `target_price` hits for AI/EOD review instead of capping winners intraday; set `true` to also auto-close on `target_price`)
    - `CANDIDATE_LEDGER_ENABLED=true` and `CANDIDATE_LEDGER_DB=/data/runtime/candidate_ledger.sqlite` (persists candidate ledger + screening input replay snapshots on `/data`; set `CANDIDATE_LEDGER_ENABLED=false` to disable)
    - `PRISM_API_TOKEN=<random-secret>` (recommended Bearer token for `/api/agent/*` read + write-back API; fails closed with `503` if unset)
    - `PRISM_API_AUTH_MODE=bearer` (set to `cloudflare_only` only if you intentionally rely solely on Cloudflare Access with no Bearer token)
@@ -70,8 +71,8 @@ python3 /app/my-deploy/run_us_daily.py --mode backup
 
 | Time (ET) | Days | Mode | Action |
 | :--- | :--- | :--- | :--- |
-| `10:15` | Mon–Fri | `morning` | Morning US triggers, candidate logging, price refresh, auto-exits, JSON export |
-| `13:00` | Mon–Fri | `exits` | Midday price refresh, auto-exits, JSON export |
+| `09:35–16:05` (every 15m) | Mon–Fri | `exits` | Intraday live price refresh, hard `stop_loss` auto-close, JSON export (`35,50 9`, `5,20,35,50 10-15`, `5 16`) |
+| `10:15` | Mon–Fri | `morning` | Morning US triggers, candidate logging, price refresh, hard stop check, JSON export |
 | `16:30` | Mon–Fri | `afternoon` | Afternoon US triggers, candidate logging, auto-exits, tracker, JSON export |
 | `17:30` | Mon–Fri | `tracker` | Finalized post-close 7D/14D/30D tracker update + JSON export |
 | `03:00` | Sunday | `backup` | Consistent SQLite hot backup (retains last 14 snapshots) |

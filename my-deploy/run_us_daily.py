@@ -25,6 +25,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import logging
@@ -35,7 +36,12 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+try:
+    import fcntl
+except ImportError:  # Windows host fallback
+    fcntl = None  # type: ignore[assignment]
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = Path(os.environ.get("PRISM_DB_PATH", str(PROJECT_ROOT / "stock_tracking_db.sqlite")))
@@ -52,6 +58,37 @@ AUTO_CLOSE_ENABLED = os.environ.get("AUTO_CLOSE_PAPER_POSITIONS", "true").lower(
     "yes",
     "on",
 }
+# O'Neil default (Option A): auto-close intraday on hard stop-loss only; leave target hits for AI/EOD review.
+AUTO_CLOSE_ON_TARGET = os.environ.get("AUTO_CLOSE_ON_TARGET", "false").lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+LOCK_PATH = Path(os.environ.get("PRISM_RUN_LOCK_PATH", str(DB_PATH.parent / ".run_us_daily.lock")))
+
+
+@contextlib.contextmanager
+def _run_lock(non_blocking: bool = False) -> Iterator[bool]:
+    """Serialize concurrent cron invocations on Linux/Docker so SQLite writes never collide."""
+    if fcntl is None:
+        yield True
+        return
+    LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with LOCK_PATH.open("a+", encoding="utf-8") as handle:
+        flags = fcntl.LOCK_EX | (fcntl.LOCK_NB if non_blocking else 0)
+        try:
+            fcntl.flock(handle.fileno(), flags)
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
 
 logging.basicConfig(
     level=logging.INFO,
@@ -284,6 +321,9 @@ def refresh_prices_and_auto_close(dry_run: bool = False) -> dict[str, int]:
         watchlist = conn.execute("SELECT id, ticker FROM us_watchlist_history").fetchall()
 
         all_tickers = [r["ticker"] for r in holdings] + [r["ticker"] for r in watchlist]
+        if not all_tickers:
+            logger.info("No open holdings or watchlist tickers; skipping price refresh.")
+            return {"holdings_updated": 0, "watchlist_updated": 0, "positions_closed": 0}
         prices = _fetch_latest_prices(all_tickers)
         if not prices:
             logger.info("No holdings/watchlist prices to update.")
@@ -308,7 +348,17 @@ def refresh_prices_and_auto_close(dry_run: bool = False) -> dict[str, int]:
                 if stop_loss is not None and stop_loss > 0 and current_price <= stop_loss:
                     exit_kind = "stop_loss"
                 elif target_price is not None and target_price > 0 and current_price >= target_price:
-                    exit_kind = "target_price"
+                    if AUTO_CLOSE_ON_TARGET:
+                        exit_kind = "target_price"
+                    else:
+                        logger.info(
+                            "TARGET REACHED (holding for AI/EOD review; AUTO_CLOSE_ON_TARGET=false) %s: "
+                            "current=$%.2f >= target=$%.2f (buy=$%.2f)",
+                            ticker,
+                            current_price,
+                            target_price,
+                            buy_price,
+                        )
 
             if exit_kind:
                 profit_rate = (
@@ -460,58 +510,65 @@ def main() -> int:
     parser.add_argument("--force", action="store_true", help="Run even on US market holidays/weekends")
     args = parser.parse_args()
 
-    ensure_database_initialized()
-
-    if args.mode == "init":
-        en_file = DASHBOARD_DATA_DIR / "us_dashboard_data_en.json"
-        if not en_file.exists():
-            logger.info("Initial dashboard snapshot missing; exporting now...")
-            export_dashboard_json()
-        else:
-            logger.info("Dashboard snapshot already exists at %s", en_file)
-        return 0
-
-    if args.mode == "backup":
-        backup_database()
-        return 0
-
-    if args.mode == "export":
-        export_dashboard_json()
-        return 0
-
-    if args.mode in {"morning", "exits", "afternoon", "tracker"} and not args.force:
-        if not _is_us_market_day():
-            logger.info("US market is closed today; skipping --mode %s (use --force to override).", args.mode)
+    # Intraday exits ticks skip cleanly if a longer scan/tracker holds the lock;
+    # scheduled batch modes wait briefly for any quick exits tick to finish.
+    with _run_lock(non_blocking=(args.mode == "exits")) as acquired:
+        if not acquired:
+            logger.info("Another run_us_daily job is active; skipping --mode %s.", args.mode)
             return 0
 
-    if args.mode == "morning":
-        _run_py("prism-us/us_trigger_batch.py", ["morning", "--output", str(TRIGGER_OUTPUT_PATH)])
-        ingest_trigger_candidates("morning", dry_run=args.dry_run)
-        refresh_prices_and_auto_close(dry_run=args.dry_run)
-        if not args.dry_run:
-            export_dashboard_json()
-        return 0
+        ensure_database_initialized()
 
-    if args.mode == "exits":
-        refresh_prices_and_auto_close(dry_run=args.dry_run)
-        if not args.dry_run:
-            export_dashboard_json()
-        return 0
+        if args.mode == "init":
+            en_file = DASHBOARD_DATA_DIR / "us_dashboard_data_en.json"
+            if not en_file.exists():
+                logger.info("Initial dashboard snapshot missing; exporting now...")
+                export_dashboard_json()
+            else:
+                logger.info("Dashboard snapshot already exists at %s", en_file)
+            return 0
 
-    if args.mode == "afternoon":
-        _run_py("prism-us/us_trigger_batch.py", ["afternoon", "--output", str(TRIGGER_OUTPUT_PATH)])
-        ingest_trigger_candidates("afternoon", dry_run=args.dry_run)
-        refresh_prices_and_auto_close(dry_run=args.dry_run)
-        _run_py("prism-us/us_performance_tracker_batch.py", ["--dry-run"] if args.dry_run else [])
-        if not args.dry_run:
-            export_dashboard_json()
-        return 0
+        if args.mode == "backup":
+            backup_database()
+            return 0
 
-    if args.mode == "tracker":
-        _run_py("prism-us/us_performance_tracker_batch.py", ["--dry-run"] if args.dry_run else [])
-        if not args.dry_run:
+        if args.mode == "export":
             export_dashboard_json()
-        return 0
+            return 0
+
+        if args.mode in {"morning", "exits", "afternoon", "tracker"} and not args.force:
+            if not _is_us_market_day():
+                logger.info("US market is closed today; skipping --mode %s (use --force to override).", args.mode)
+                return 0
+
+        if args.mode == "morning":
+            _run_py("prism-us/us_trigger_batch.py", ["morning", "--output", str(TRIGGER_OUTPUT_PATH)])
+            ingest_trigger_candidates("morning", dry_run=args.dry_run)
+            refresh_prices_and_auto_close(dry_run=args.dry_run)
+            if not args.dry_run:
+                export_dashboard_json()
+            return 0
+
+        if args.mode == "exits":
+            stats = refresh_prices_and_auto_close(dry_run=args.dry_run)
+            if not args.dry_run and any(stats.values()):
+                export_dashboard_json()
+            return 0
+
+        if args.mode == "afternoon":
+            _run_py("prism-us/us_trigger_batch.py", ["afternoon", "--output", str(TRIGGER_OUTPUT_PATH)])
+            ingest_trigger_candidates("afternoon", dry_run=args.dry_run)
+            refresh_prices_and_auto_close(dry_run=args.dry_run)
+            _run_py("prism-us/us_performance_tracker_batch.py", ["--dry-run"] if args.dry_run else [])
+            if not args.dry_run:
+                export_dashboard_json()
+            return 0
+
+        if args.mode == "tracker":
+            _run_py("prism-us/us_performance_tracker_batch.py", ["--dry-run"] if args.dry_run else [])
+            if not args.dry_run:
+                export_dashboard_json()
+            return 0
 
     return 0
 

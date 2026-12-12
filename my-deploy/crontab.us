@@ -3,11 +3,14 @@
 # Container TZ=America/New_York automatically handles EST/EDT transitions.
 # =============================================================================
 
-# 10:15 ET (Mon-Fri): Morning US trigger scan + price refresh + paper auto-exits + export
-15 10 * * 1-5 python3 /app/my-deploy/run_us_daily.py --mode morning
+# 09:35-16:05 ET (Mon-Fri, every 15m): Intraday price refresh + hard stop-loss check + export
+# Offset from :15/:30 so it never collides with 10:15 morning or 16:30 afternoon scans.
+35,50 9 * * 1-5 python3 /app/my-deploy/run_us_daily.py --mode exits
+5,20,35,50 10-15 * * 1-5 python3 /app/my-deploy/run_us_daily.py --mode exits
+5 16 * * 1-5 python3 /app/my-deploy/run_us_daily.py --mode exits
 
-# 13:00 ET (Mon-Fri): Midday price refresh + paper auto-exits + export
-0 13 * * 1-5 python3 /app/my-deploy/run_us_daily.py --mode exits
+# 10:15 ET (Mon-Fri): Morning US trigger scan + price refresh + hard stop check + export
+15 10 * * 1-5 python3 /app/my-deploy/run_us_daily.py --mode morning
 
 # 16:30 ET (Mon-Fri): Post-close US trigger scan + tracker ingestion + auto-exits + export
 30 16 * * 1-5 python3 /app/my-deploy/run_us_daily.py --mode afternoon

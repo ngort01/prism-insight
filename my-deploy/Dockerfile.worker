@@ -18,7 +18,8 @@ ENV PYTHONUNBUFFERED=1 \
     CANDIDATE_LEDGER_DB=/data/runtime/candidate_ledger.sqlite \
     PRISM_US_MARKET_DATA_SOURCES=yfinance \
     US_SCREENING_UNIVERSE=major_indices \
-    AUTO_CLOSE_PAPER_POSITIONS=true
+    AUTO_CLOSE_PAPER_POSITIONS=true \
+    AUTO_CLOSE_ON_TARGET=false
 
 WORKDIR /app
 
