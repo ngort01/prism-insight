@@ -51,6 +51,26 @@ def test_reentry_and_slots():
         assert re.search(r"^\s+MAX_SLOTS = 10\b", (ROOT / path).read_text(encoding="utf-8"), re.M), WHY
 
 
+def test_kr_account_slots_switch_matches_the_engine_formulas(monkeypatch):
+    """KR_ACCOUNT_SLOTS="SLN:CN" (default off = 10:10, the pins above) derives every capacity value with the engine's
+    account-stage formulas (full-ops m194_acct.py, SLOTS197 / CNT197): names cap CN*16//10, a new bull row needs SLN/CN
+    money slots, pyramid reserve 0.2*SLN below 0.8*CN names, sector cap 3*CN//10 names and the share check from
+    4*CN//10 holdings, the AI's holding cap x SLN/10, one slot = fund / SLN."""
+    from prism_core import account_slots
+    monkeypatch.delenv(account_slots.SWITCH, raising=False)
+    assert account_slots.kr_slots() == account_slots.DEFAULT == (10, 10), WHY
+    for sln, cn in ((15, 20), (12, 24), (10, 10)):
+        monkeypatch.setenv(account_slots.SWITCH, f"{sln}:{cn}")
+        slots = account_slots.kr_slots()
+        assert (slots.money, slots.count, slots.row_cap, slots.new_row_room) == (sln, cn, cn * 16 // 10, sln / cn), WHY
+        assert slots.pyramid_reserve == (0.2 * sln, 0.8 * cn) and slots.sector == (3 * cn // 10, 4 * cn // 10), WHY
+        assert account_slots.ai_cap(8, sln) == 8 * sln / 10 and account_slots.unit_amount(300) == 300 * 10 / sln, WHY
+    assert (account_slots.DEFAULT.row_cap, account_slots.DEFAULT.pyramid_reserve, account_slots.DEFAULT.sector) == (
+        micro_split_live.MONEY_SLOT_ROW_CAP,
+        (micro_split_live.PYRAMID_RESERVE_DEFAULT, micro_split_live.PYRAMID_RESERVE_BELOW_DEFAULT),
+        (3, helpers.MIN_HOLDINGS_FOR_RATIO_CHECK)), WHY
+
+
 def test_kr_reentry_nh52_20261207(monkeypatch):
     """KR stop-exit re-entry: the first session at a new 252-session closing high within 120 sessions of the stop,
     only after a bull-labelled session, up to 3 tries, stop 7 %, half first size; held-off watches keep the level rules."""
@@ -140,6 +160,22 @@ def test_sustained_bear_buy_20261212(monkeypatch):
             deceptive_bull.SUSTAINED_BEAR_LOW_WITHIN) == (40, 252, 40), WHY
     assert (deceptive_bull.LONG_BEAR_MA_SESSIONS, deceptive_bull.LONG_BEAR_SLOPE_SESSIONS) == (200, 20), WHY
     assert '"sustained_bear_buy"' in (ROOT / "cores" / "buy_gate.py").read_text(encoding="utf-8"), WHY
+
+
+def test_reentry_reopen_on_stop_switch(monkeypatch):
+    """Production default: one stop-exit watch per ticker at a time (a stop inside a live watch opens none). The
+    switch REENTRY_V3_REOPEN_ON_STOP_MARKETS opens an NH52 watch per stop exit; flipping its default means the
+    engine baseline (a watch per parent stop, 3 tries each) has to move with it."""
+    monkeypatch.delenv("REENTRY_V3_REOPEN_ON_STOP_MARKETS", raising=False)
+    monkeypatch.delenv("REENTRY_V3_NH52_LIVE_MARKETS", raising=False)
+    monkeypatch.delenv("REENTRY_V3_MA20R_LIVE_MARKETS", raising=False)
+    assert reentry_campaign.reopen_on_stop_markets() == set(), WHY
+    assert not reentry_campaign.reopens_on_stop("KR", "STOP_EXIT"), WHY
+    monkeypatch.setenv("REENTRY_V3_REOPEN_ON_STOP_MARKETS", "KR,US")
+    assert reentry_campaign.reopens_on_stop("KR", "STOP_EXIT"), WHY
+    assert not reentry_campaign.reopens_on_stop("KR", "LOCATION_SKIP"), WHY          # held-off watches keep the dedupe
+    assert not reentry_campaign.reopens_on_stop("US", "STOP_EXIT"), WHY              # only where NH52 is the stop-exit rule
+    assert reentry_campaign.reopens_on_stop("US", "STOP_EXIT", "NH52"), WHY          # US: the pinned NH52 watch (engine: every stop its own NH52 watch)
 
 
 def test_us_reentry_nh52_add_20261209(monkeypatch):

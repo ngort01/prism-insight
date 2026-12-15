@@ -58,23 +58,31 @@ def _setting(name, default):
     return value
 
 
-def pyramid_reserve_check(row_tickers, max_slots, used=None):
+def pyramid_reserve_check(row_tickers, max_slots, used=None, *, slots=None):
     """(ok, reason) for opening one more pyramid row, counted in holding ROWS like the MAX_SLOTS
     new-entry limit. free_after = max_slots - (rows + 1). While the account holds fewer than
     PYRAMID_RESERVE_BELOW_TICKERS (default 8) distinct tickers, free_after must stay >=
     PYRAMID_RESERVE_SLOTS (default 2); at or above it the reserve is 0. MAX_SLOTS always holds.
     Unreadable settings or holdings fail closed. New-name entries never call this.
-    The weighted-slot AI cap stays a separate check in the buy path."""
+    The weighted-slot AI cap stays a separate check in the buy path.
+    ``slots`` (prism_core.account_slots.Slots, KR with KR_ACCOUNT_SLOTS on): rows count against its count
+    base, weight against ``max_slots`` (its money slots), and the reserve, row cap and new-row room are its
+    derived values instead of the settings. None = the settings, as before."""
     try:
-        reserve = _setting("PYRAMID_RESERVE_SLOTS", PYRAMID_RESERVE_DEFAULT)
-        below = _setting("PYRAMID_RESERVE_BELOW_TICKERS", PYRAMID_RESERVE_BELOW_DEFAULT)
+        if slots is None:
+            reserve = _setting("PYRAMID_RESERVE_SLOTS", PYRAMID_RESERVE_DEFAULT)
+            below = _setting("PYRAMID_RESERVE_BELOW_TICKERS", PYRAMID_RESERVE_BELOW_DEFAULT)
+            rows_max, cap, room = max_slots, MONEY_SLOT_ROW_CAP, 1
+        else:
+            (reserve, below), rows_max, cap, room = slots.pyramid_reserve, slots.count, slots.row_cap, slots.new_row_room
         tickers = list(row_tickers)
         if used is None:
+            max_slots = rows_max
             free_after = int(max_slots) - (len(tickers) + 1)
         else:  # money mode: invested weight plus one full slot for the new row, rows under the row cap
-            if len(tickers) + 1 > MONEY_SLOT_ROW_CAP:
-                return False, f"PYRAMID_MAX_SLOTS:rows={len(tickers)}/{MONEY_SLOT_ROW_CAP}"
-            free_after = int(max_slots) - (float(used) + 1)
+            if len(tickers) + 1 > cap:
+                return False, f"PYRAMID_MAX_SLOTS:rows={len(tickers)}/{cap}"
+            free_after = int(max_slots) - (float(used) + room)
             if free_after < -1e-9:
                 return False, f"PYRAMID_MAX_SLOTS:used={float(used):.2f}/{max_slots}"
     except (TypeError, ValueError):
@@ -94,11 +102,13 @@ def pyramid_slot_check(agent, *, market, ticker, logger=None, regime=None):
     try:
         cursor, scope = _own_cursor(agent), (agent._account_scope()[0],)
         rows = cursor.execute(_ACCOUNT_TICKERS_SQL[str(market).upper()], scope).fetchall()
+        slots = getattr(agent, "account_slots", None)  # KR with KR_ACCOUNT_SLOTS on, else None
         if money_slot_mode(market, regime):
-            used = used_slots(r[0] for r in cursor.execute(_ACCOUNT_SCENARIOS_SQL[str(market).upper()], scope))
-            ok, reason = pyramid_reserve_check([row[0] for row in rows], agent.max_slots, used=used)
+            used = used_slots((r[0] for r in cursor.execute(_ACCOUNT_SCENARIOS_SQL[str(market).upper()], scope)),
+                              agent.max_slots if slots else None)
+            ok, reason = pyramid_reserve_check([row[0] for row in rows], agent.max_slots, used=used, slots=slots)
         else:
-            ok, reason = pyramid_reserve_check([row[0] for row in rows], agent.max_slots)
+            ok, reason = pyramid_reserve_check([row[0] for row in rows], agent.max_slots, slots=slots)
     except Exception:  # noqa: BLE001 - unknown usage fails closed
         ok, reason = False, "PYRAMID_RESERVE_SLOTS:UNKNOWN"
     if logger:
@@ -1117,9 +1127,13 @@ async def execute_add(agent, *, market, campaign, decision, now, chat_id=None):
         before = float(block["allocation"])
         delta = target - _dec(block["allocation"])
         if market in money_slot_markets():  # rows may exceed MAX_SLOTS, so the add itself keeps weight <= MAX_SLOTS
-            used = used_slots(r[0] for r in agent.cursor.execute(_ACCOUNT_SCENARIOS_SQL[market],
-                                                                 (campaign["account_key"],)).fetchall())
-            if used + float(delta) > getattr(agent, "max_slots", 10) + 1e-9:
+            from prism_core.account_slots import row_scale
+            hard_max = getattr(agent, "max_slots", 10)
+            money = hard_max if getattr(agent, "account_slots", None) else None  # KR with KR_ACCOUNT_SLOTS on
+            used = used_slots((r[0] for r in agent.cursor.execute(_ACCOUNT_SCENARIOS_SQL[market],
+                                                                  (campaign["account_key"],)).fetchall()), money)
+            # the add is sized in the row's own slot (block unit amount), so it weighs row_scale today
+            if used + float(delta) * (row_scale(scenario, money) if money else 1) > hard_max + 1e-9:
                 agent.conn.rollback()
                 return {"status": "MONEY_SLOT_CAP", "used_slots": round(used, 4), "delta": float(delta)}
         price = float(_dec(decision["price"]))
@@ -1263,9 +1277,15 @@ def allocation_line(scenario, *, profit_rate=None, current_price=None, market="K
     return indent + " / ".join(parts) + "\n"
 
 
-def used_slots(scenarios):
-    """Sum of slot allocations over holdings (each legacy row counts as 1)."""
-    return sum(slot_fraction(s) for s in scenarios)
+def used_slots(scenarios, money=None):
+    """Sum of slot allocations over holdings (each legacy row counts as 1).
+
+    ``money`` = the KR account's money slots while KR_ACCOUNT_SLOTS is on: a row bought under another slot
+    count is weighed in today's slots (prism_core.account_slots.row_scale). None = no rescaling, as before."""
+    if money is None:
+        return sum(slot_fraction(s) for s in scenarios)
+    from prism_core.account_slots import row_scale
+    return sum(slot_fraction(s) * row_scale(s, money) for s in scenarios)
 
 
 # Bull-regime money-based slots (H-1121, 2026-11-21): for markets in BULL_MONEY_SLOT_MARKETS, while the
@@ -1287,23 +1307,71 @@ def money_slot_mode(market, regime):
             and str(regime or "").strip().lower() in _MONEY_SLOT_BULL)
 
 
-def row_cap(market, regime, hard_max):
+def row_cap(market, regime, hard_max, cap=MONEY_SLOT_ROW_CAP):
     """Row limit shown to the BUY prompt and messages: MONEY_SLOT_ROW_CAP in money mode, else MAX_SLOTS."""
-    return MONEY_SLOT_ROW_CAP if money_slot_mode(market, regime) else hard_max
+    return cap if money_slot_mode(market, regime) else hard_max
 
 
-def rows_full(rows, hard_max, *, market, regime, scenarios):
+def capacity(market, regime, money, count=None, bull_cap=MONEY_SLOT_ROW_CAP):
+    """Display-only account capacity for messages and the dashboard (no gate reads this).
+
+    ``money`` = money slots, ``count`` = row limit outside money mode (None = ``money``), ``bull_cap`` = row
+    limit in money mode; a KR account with KR_ACCOUNT_SLOTS on passes its Slots.count and Slots.row_cap.
+    ``regime`` is None when unknown (an unrecognised label is kept unknown, not guessed)."""
+    from messaging.korean_trading_message import _REGIMES  # labels subscribers already see in trade messages
+    count = money if count is None else count
+    code = str(regime or "").strip().lower()
+    return {"money_slots": money, "max_holdings": row_cap(market, regime, count, bull_cap),
+            "max_holdings_base": count, "max_holdings_bull": row_cap(market, "strong_bull", count, bull_cap),
+            "regime": code if code in _REGIMES else None, "regime_ko": _REGIMES.get(code)}
+
+
+def capacity_message(holding_count, used, cap):
+    """Portfolio-message lines: names held vs the current limit, money slots used, and why the two differ."""
+    now, base, bull, money = cap["max_holdings"], cap["max_holdings_base"], cap["max_holdings_bull"], cap["money_slots"]
+    lines = (f"🔸 현재 보유: {holding_count}종목 (현재 최대 {now}종목)\n"
+             f"🔸 사용 자금: {used:.1f}/{money}칸\n")
+    if base == bull:  # the bull money-slot mode is off for this market: one limit in every regime
+        return lines + f"ℹ️ 자금은 {money}칸으로 나눠 운용하며, 최대 보유 종목 수는 {now}종목입니다.\n"
+    other = f"(강세장에는 {bull}종목)" if now != bull else f"(평소에는 {base}종목)"
+    current = f"현재는 {cap['regime_ko']}이라 최대 {now}종목입니다" if cap["regime_ko"] else f"현재 최대 {now}종목입니다"
+    return lines + (f"ℹ️ 자금은 {money}칸으로 나눠 운용하며, 최대 보유 종목 수는 시장 상황에 따라 달라집니다. "
+                    f"{current}{other}.\n")
+
+
+def dashboard_capacity(market, rows, slots=None):
+    """Capacity fields for the dashboard JSON. ``rows`` = (date, scenario dict) of holdings and analysed
+    candidates; the regime is the newest stamp the buy gate wrote (``_deterministic_market_regime``), with
+    its date, because the dashboard job computes no regime of its own. No stamp = regime unknown.
+    ``slots`` = prism_core.account_slots.kr_slots() for KR; None = the 10-slot default (US)."""
+    from prism_core.account_slots import DEFAULT
+    slots = slots or DEFAULT
+    stamped = [(str(date or ""), s["_deterministic_market_regime"]) for date, s in rows
+               if isinstance(s, dict) and s.get("_deterministic_market_regime")]
+    as_of, regime = max(stamped, default=("", None))
+    cap = capacity(market, regime, slots.money, slots.count, slots.row_cap)
+    cap["regime_as_of"] = as_of[:10] or None
+    return cap
+
+
+def rows_full(rows, hard_max, *, market, regime, scenarios, slots=None):
     """Hard new-entry cap. Below MAX_SLOTS rows nothing changes (each row weighs at most one slot).
     At or above it a new row is allowed only in money mode, under the row cap, with room for one full
     slot. ``scenarios`` is a callable returning the account's holding scenarios; a failed read is full.
     shortcut: reserves a full slot although first legs are 0.3-0.8 slot, pass the planned weight if the
-    last partial slot matters."""
-    if rows < hard_max:
+    last partial slot matters.
+    ``slots`` (prism_core.account_slots.Slots, KR with KR_ACCOUNT_SLOTS on; ``hard_max`` = its money slots):
+    outside money mode the row limit is its count base, in money mode a new row needs ``new_row_room`` money
+    slots under its row cap. None = one number for both, as before."""
+    count, cap, room = (hard_max, MONEY_SLOT_ROW_CAP, 1) if slots is None else (slots.count, slots.row_cap, slots.new_row_room)
+    if rows < min(hard_max, count):
         return False
-    if not money_slot_mode(market, regime) or rows >= MONEY_SLOT_ROW_CAP:
+    if not money_slot_mode(market, regime):
+        return rows >= count
+    if rows >= cap:
         return True
     try:
-        return used_slots(scenarios()) + 1 > hard_max + 1e-9
+        return used_slots(scenarios(), None if slots is None else hard_max) + room > hard_max + 1e-9
     except Exception:  # noqa: BLE001 - unknown usage keeps the row cap
         return True
 
@@ -1318,9 +1386,9 @@ def ai_cap_reached(holding_scenarios, max_portfolio_size):
     return used_slots(holding_scenarios) >= max_portfolio_size
 
 
-def usage_line(rows, scenarios, hard_max, language="ko"):
+def usage_line(rows, scenarios, hard_max, language="ko", money=None):
     """Portfolio-status line for the BUY prompt: holdings count and slot-weighted usage."""
-    used = used_slots(scenarios)
+    used = used_slots(scenarios, money)
     if language == "ko":
         return f"보유 {rows}종목 / 실제 사용 비중 {used:.1f}슬롯 (최대 {hard_max})"
     return f"Holdings {rows} / slot-weighted usage {used:.1f} slots (max {hard_max})"
