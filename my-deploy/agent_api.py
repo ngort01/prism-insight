@@ -54,6 +54,15 @@ _WRITE_LOCK = threading.Lock()
 _MARKET_GATE_LOCK = threading.Lock()
 _MARKET_GATE_CACHE: tuple[float, dict[str, Any]] | None = None
 _US_DATA_PREFETCH_MOD: Any = None
+_ANALYSIS_STATUS_LOCK = threading.Lock()
+_ANALYSIS_STATUS: dict[str, Any] = {
+    "running": False,
+    "last_started_at": None,
+    "last_finished_at": None,
+    "last_mode": None,
+    "last_result": None,
+    "last_error": None,
+}
 
 
 def _db_path() -> Path:
@@ -166,6 +175,30 @@ def _table_count(conn: sqlite3.Connection, table: str) -> int:
         return 0
 
 
+def _build_agy_health() -> dict[str, Any]:
+    enabled = os.environ.get("AGY_ANALYSIS_ENABLED", "false").lower() in {"1", "true", "yes", "on"}
+    depth = os.environ.get("AGY_ANALYSIS_DEPTH", "compact").strip().lower() or "compact"
+    model = os.environ.get("AGY_MODEL", "").strip() or "default"
+    reports_dir = run_us_daily.REPORTS_DIR
+    reports_count = len(list(reports_dir.glob("*.md"))) if reports_dir.is_dir() else 0
+    try:
+        import agy_client  # noqa: PLC0415
+
+        auth = agy_client.check_auth()
+    except Exception as exc:  # noqa: BLE001
+        auth = {"available": False, "auth_mode": os.environ.get("AGY_AUTH_MODE", "oauth"), "authenticated": False, "detail": str(exc)}
+    return {
+        "enabled": enabled,
+        "auth_mode": auth.get("auth_mode"),
+        "available": bool(auth.get("available")),
+        "authenticated": bool(auth.get("authenticated")),
+        "detail": auth.get("detail"),
+        "depth": depth,
+        "model": model,
+        "reports_count": reports_count,
+    }
+
+
 def build_health() -> dict[str, Any]:
     db_file = _db_path()
     trig_file = _trigger_path()
@@ -205,6 +238,7 @@ def build_health() -> dict[str, Any]:
         "latest_candidate_date": latest_candidate_date,
         "primary_account_key": account_key,
         "counts": counts,
+        "agy": _build_agy_health(),
     }
 
 
@@ -637,53 +671,59 @@ def _apply_single_decision(
             holding_id = cur.lastrowid
             result["holding_id"] = holding_id
 
-        # Update matching tracker row for (ticker, analysis_date) if present, else insert
-        existing_tracker = conn.execute(
+        # Update all matching tracker rows for (ticker, analysis_date) so same-day
+        # morning/afternoon duplicates stay in sync, else insert a new row.
+        existing_trackers = conn.execute(
             """
             SELECT id, company_name, analysis_price, trigger_type, trigger_mode, sector
             FROM us_analysis_performance_tracker
             WHERE UPPER(ticker) = ? AND analysis_date = ?
             ORDER BY id DESC
-            LIMIT 1
             """,
             (ticker, analysis_date),
-        ).fetchone()
+        ).fetchall()
 
-        if existing_tracker:
-            company_name = company_name if company_name != ticker else (existing_tracker["company_name"] or ticker)
-            trigger_type = item.get("trigger_type") or existing_tracker["trigger_type"] or trigger_type
-            trigger_mode = item.get("trigger_mode") or existing_tracker["trigger_mode"] or trigger_mode
-            sector = sector or existing_tracker["sector"] or ""
-            conn.execute(
-                """
-                UPDATE us_analysis_performance_tracker
-                SET predicted_direction = COALESCE(?, predicted_direction),
-                    target_price = COALESCE(?, target_price),
-                    stop_loss = COALESCE(?, stop_loss),
-                    buy_score = COALESCE(?, buy_score),
-                    decision = ?,
-                    skip_reason = ?,
-                    risk_reward_ratio = COALESCE(?, risk_reward_ratio),
-                    was_traded = CASE WHEN ? = 1 THEN 1 ELSE was_traded END,
-                    sector = COALESCE(NULLIF(?, ''), sector),
-                    last_updated = ?
-                WHERE id = ?
-                """,
-                (
-                    predicted_direction,
-                    target_price,
-                    stop_loss,
-                    buy_score,
-                    tracker_decision,
-                    skip_reason or None,
-                    rr,
-                    was_traded,
-                    sector,
-                    now_iso,
-                    existing_tracker["id"],
-                ),
-            )
-            result["tracker_id"] = existing_tracker["id"]
+        if existing_trackers:
+            newest_tracker = existing_trackers[0]
+            company_name = company_name if company_name != ticker else (newest_tracker["company_name"] or ticker)
+            trigger_type = item.get("trigger_type") or newest_tracker["trigger_type"] or trigger_type
+            trigger_mode = item.get("trigger_mode") or newest_tracker["trigger_mode"] or trigger_mode
+            sector = sector or newest_tracker["sector"] or ""
+            updated_ids: list[int] = []
+            for row in existing_trackers:
+                conn.execute(
+                    """
+                    UPDATE us_analysis_performance_tracker
+                    SET predicted_direction = COALESCE(?, predicted_direction),
+                        target_price = COALESCE(?, target_price),
+                        stop_loss = COALESCE(?, stop_loss),
+                        buy_score = COALESCE(?, buy_score),
+                        decision = ?,
+                        skip_reason = ?,
+                        risk_reward_ratio = COALESCE(?, risk_reward_ratio),
+                        was_traded = CASE WHEN ? = 1 THEN 1 ELSE was_traded END,
+                        sector = COALESCE(NULLIF(?, ''), sector),
+                        last_updated = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        predicted_direction,
+                        target_price,
+                        stop_loss,
+                        buy_score,
+                        tracker_decision,
+                        skip_reason or None,
+                        rr,
+                        was_traded,
+                        sector,
+                        now_iso,
+                        row["id"],
+                    ),
+                )
+                updated_ids.append(int(row["id"]))
+            result["tracker_id"] = updated_ids[0]
+            if len(updated_ids) > 1:
+                result["tracker_ids"] = updated_ids
             result["tracker_status"] = "updated"
         elif current_price and current_price > 0:
             decision_id = str(item.get("decision_id") or f"ai-{analysis_date}-{ticker}-{action}")
@@ -722,24 +762,31 @@ def _apply_single_decision(
             result["tracker_id"] = cur.lastrowid
             result["tracker_status"] = "inserted"
 
-        # Only actionable WATCH candidates go into us_watchlist_history;
-        # SKIP stays in us_analysis_performance_tracker for 7D/14D/30D stats,
-        # and BUY lives in us_stock_holdings + us_analysis_performance_tracker.
-        if action == "watch":
-            existing_watch = conn.execute(
+        # Only actionable WATCH candidates belong in us_watchlist_history (1 row per ticker).
+        # SKIP (invalidated/rejected) and BUY (now an open holding) remove stale watchlist rows
+        # while preserving full history in us_analysis_performance_tracker.
+        if action in {"skip", "buy"}:
+            del_cur = conn.execute(
+                "DELETE FROM us_watchlist_history WHERE UPPER(ticker) = ?",
+                (ticker,),
+            )
+            if del_cur.rowcount:
+                result["watchlist_removed"] = del_cur.rowcount
+        elif action == "watch":
+            existing_watches = conn.execute(
                 """
                 SELECT id FROM us_watchlist_history
-                WHERE UPPER(ticker) = ? AND substr(analyzed_date, 1, 10) = ?
-                ORDER BY id DESC
-                LIMIT 1
+                WHERE UPPER(ticker) = ?
+                ORDER BY substr(COALESCE(analyzed_date, ''), 1, 10) DESC, id DESC
                 """,
-                (ticker, analysis_date),
-            ).fetchone()
-            if existing_watch:
+                (ticker,),
+            ).fetchall()
+            if existing_watches:
+                keep_id = existing_watches[0]["id"]
                 conn.execute(
                     """
                     UPDATE us_watchlist_history
-                    SET company_name = ?, buy_score = ?, min_score = ?,
+                    SET company_name = ?, analyzed_date = ?, buy_score = ?, min_score = ?,
                         decision = ?, skip_reason = ?, scenario = ?,
                         trigger_type = ?, trigger_mode = ?, sector = ?,
                         market_cap = COALESCE(?, market_cap),
@@ -755,6 +802,7 @@ def _apply_single_decision(
                     """,
                     (
                         company_name,
+                        analysis_date,
                         buy_score,
                         min_score,
                         watchlist_decision,
@@ -775,10 +823,15 @@ def _apply_single_decision(
                         rationale,
                         rr,
                         was_traded,
-                        existing_watch["id"],
+                        keep_id,
                     ),
                 )
-                result["watchlist_id"] = existing_watch["id"]
+                if len(existing_watches) > 1:
+                    conn.execute(
+                        "DELETE FROM us_watchlist_history WHERE UPPER(ticker) = ? AND id != ?",
+                        (ticker, keep_id),
+                    )
+                result["watchlist_id"] = keep_id
                 result["watchlist_status"] = "updated"
             else:
                 cur = conn.execute(
@@ -1024,14 +1077,89 @@ def handle_post_decisions(payload: Any, trigger_export: bool = True) -> dict[str
 
 
 def handle_prune_watchlist(trigger_export: bool = True) -> dict[str, Any]:
-    """Remove rejected (no_entry/skip) rows from us_watchlist_history while keeping performance tracker intact."""
+    """Prune rejected, held, superseded (latest tracker SKIP/BUY), and duplicate rows from us_watchlist_history,
+    and sync any orphaned same-day technical_scan_only tracker duplicates."""
     with _WRITE_LOCK:
         run_us_daily.ensure_database_initialized()
         with _connect() as conn:
-            cur = conn.execute(
+            deleted = 0
+            # 1. Explicit rejected rows
+            deleted += conn.execute(
                 "DELETE FROM us_watchlist_history WHERE LOWER(COALESCE(decision, '')) IN ('no_entry', 'skip', 'reject')"
-            )
-            deleted = cur.rowcount
+            ).rowcount
+            # 2. Tickers currently open in us_stock_holdings
+            deleted += conn.execute(
+                "DELETE FROM us_watchlist_history WHERE UPPER(ticker) IN (SELECT UPPER(ticker) FROM us_stock_holdings)"
+            ).rowcount
+            # 3. Tickers whose latest evaluated tracker row is SKIP or BUY (not WATCH)
+            deleted += conn.execute(
+                """
+                DELETE FROM us_watchlist_history
+                WHERE UPPER(ticker) IN (
+                    SELECT UPPER(t.ticker)
+                    FROM us_analysis_performance_tracker t
+                    INNER JOIN (
+                        SELECT UPPER(ticker) AS ut, MAX(id) AS max_id
+                        FROM us_analysis_performance_tracker
+                        WHERE COALESCE(skip_reason, '') != 'technical_scan_only'
+                        GROUP BY UPPER(ticker)
+                    ) latest ON t.id = latest.max_id
+                    WHERE UPPER(COALESCE(t.decision, '')) IN ('SKIP', 'BUY', 'NO_ENTRY', 'ENTRY')
+                )
+                """
+            ).rowcount
+            # 4. Deduplicate remaining watchlist rows (keep only the newest analyzed_date, tie-broken by id)
+            deleted += conn.execute(
+                """
+                DELETE FROM us_watchlist_history
+                WHERE id NOT IN (
+                    SELECT keep_id FROM (
+                        SELECT id AS keep_id,
+                               ROW_NUMBER() OVER (
+                                   PARTITION BY UPPER(ticker)
+                                   ORDER BY substr(COALESCE(analyzed_date, ''), 1, 10) DESC, id DESC
+                               ) AS rn
+                        FROM us_watchlist_history
+                    ) WHERE rn = 1
+                )
+                """
+            ).rowcount
+            # 5. Sync orphaned same-day technical_scan_only tracker duplicates from their evaluated sibling
+            synced_dups = conn.execute(
+                """
+                UPDATE us_analysis_performance_tracker
+                SET decision = (
+                        SELECT s.decision FROM us_analysis_performance_tracker s
+                        WHERE UPPER(s.ticker) = UPPER(us_analysis_performance_tracker.ticker)
+                          AND s.analysis_date = us_analysis_performance_tracker.analysis_date
+                          AND COALESCE(s.skip_reason, '') != 'technical_scan_only'
+                        ORDER BY s.id DESC LIMIT 1
+                    ),
+                    buy_score = COALESCE((
+                        SELECT s.buy_score FROM us_analysis_performance_tracker s
+                        WHERE UPPER(s.ticker) = UPPER(us_analysis_performance_tracker.ticker)
+                          AND s.analysis_date = us_analysis_performance_tracker.analysis_date
+                          AND COALESCE(s.skip_reason, '') != 'technical_scan_only'
+                        ORDER BY s.id DESC LIMIT 1
+                    ), buy_score),
+                    skip_reason = (
+                        SELECT s.skip_reason FROM us_analysis_performance_tracker s
+                        WHERE UPPER(s.ticker) = UPPER(us_analysis_performance_tracker.ticker)
+                          AND s.analysis_date = us_analysis_performance_tracker.analysis_date
+                          AND COALESCE(s.skip_reason, '') != 'technical_scan_only'
+                        ORDER BY s.id DESC LIMIT 1
+                    ),
+                    last_updated = ?
+                WHERE COALESCE(skip_reason, '') = 'technical_scan_only'
+                  AND EXISTS (
+                      SELECT 1 FROM us_analysis_performance_tracker s
+                      WHERE UPPER(s.ticker) = UPPER(us_analysis_performance_tracker.ticker)
+                        AND s.analysis_date = us_analysis_performance_tracker.analysis_date
+                        AND COALESCE(s.skip_reason, '') != 'technical_scan_only'
+                  )
+                """,
+                (datetime.now().strftime("%Y-%m-%d %H:%M:%S"),),
+            ).rowcount
             remaining = conn.execute("SELECT COUNT(*) AS c FROM us_watchlist_history").fetchone()["c"]
             conn.commit()
 
@@ -1048,10 +1176,89 @@ def handle_prune_watchlist(trigger_export: bool = True) -> dict[str, Any]:
     return {
         "ok": True,
         "deleted": deleted,
+        "synced_tracker_duplicates": synced_dups,
         "remaining_watchlist": remaining,
         "dashboard_exported": exported,
         "export_error": export_error,
     }
+
+
+def get_analyze_status() -> dict[str, Any]:
+    with _ANALYSIS_STATUS_LOCK:
+        return dict(_ANALYSIS_STATUS)
+
+
+def start_background_analysis(payload: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+    mode = str(payload.get("mode") or "both").strip().lower()
+    if mode not in {"analyze", "review-holdings", "both"}:
+        raise ValueError("mode must be one of: analyze, review-holdings, both")
+
+    ticker = str(payload.get("ticker") or "").strip().upper() or None
+    date_val = str(payload.get("date") or "").strip() or None
+    max_candidates = _safe_int(payload.get("max_candidates"))
+    depth = str(payload.get("depth") or "").strip().lower() or None
+    if depth is not None and depth not in {"compact", "full"}:
+        raise ValueError("depth must be 'compact' or 'full'")
+    dry_run = bool(payload.get("dry_run", False))
+    force = bool(payload.get("force", False))
+
+    with _ANALYSIS_STATUS_LOCK:
+        if _ANALYSIS_STATUS["running"]:
+            return False, {"ok": False, "error": "Analysis job already running", "status": dict(_ANALYSIS_STATUS)}
+        started_at = datetime.now().isoformat(timespec="seconds")
+        _ANALYSIS_STATUS.update(
+            {
+                "running": True,
+                "last_started_at": started_at,
+                "last_finished_at": None,
+                "last_mode": mode,
+                "last_result": None,
+                "last_error": None,
+            }
+        )
+
+    def _worker() -> None:
+        result_bundle: dict[str, Any] = {}
+        err_msg: str | None = None
+        try:
+            with run_us_daily._analysis_lock(non_blocking=True) as acquired:
+                if not acquired:
+                    raise RuntimeError("Analysis file lock is currently held by another process")
+                run_us_daily.ensure_database_initialized()
+                import agy_analyzer  # noqa: PLC0415
+
+                if mode in {"analyze", "both"}:
+                    result_bundle["analyze"] = agy_analyzer.analyze_candidates(
+                        date=date_val,
+                        ticker=ticker,
+                        max_candidates=max_candidates,
+                        depth=depth,
+                        dry_run=dry_run,
+                        force=force,
+                    )
+                if mode in {"review-holdings", "both"}:
+                    result_bundle["review_holdings"] = agy_analyzer.review_holdings(
+                        ticker=ticker,
+                        dry_run=dry_run,
+                        force=force,
+                    )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Background agy analysis failed")
+            err_msg = str(exc)
+        finally:
+            with _ANALYSIS_STATUS_LOCK:
+                _ANALYSIS_STATUS.update(
+                    {
+                        "running": False,
+                        "last_finished_at": datetime.now().isoformat(timespec="seconds"),
+                        "last_result": result_bundle if err_msg is None else None,
+                        "last_error": err_msg,
+                    }
+                )
+
+    thread = threading.Thread(target=_worker, name="agy-analysis-bg", daemon=True)
+    thread.start()
+    return True, {"ok": True, "started": True, "mode": mode, "status": get_analyze_status()}
 
 
 class AgentAPIHandler(BaseHTTPRequestHandler):
@@ -1095,6 +1302,9 @@ class AgentAPIHandler(BaseHTTPRequestHandler):
             if route == "/context":
                 self._send_json(HTTPStatus.OK, build_context(params))
                 return
+            if route == "/analyze/status":
+                self._send_json(HTTPStatus.OK, get_analyze_status())
+                return
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {route}"})
         except Exception as exc:
             logger.exception("GET %s failed", route)
@@ -1128,6 +1338,14 @@ class AgentAPIHandler(BaseHTTPRequestHandler):
                 trigger_export = export_param not in {"0", "false", "no"}
                 res = handle_prune_watchlist(trigger_export=trigger_export)
                 self._send_json(HTTPStatus.OK, res)
+                return
+
+            if route == "/analyze":
+                payload = self._read_json_body()
+                if not isinstance(payload, dict):
+                    raise ValueError("Request body must be a JSON object")
+                started, res = start_background_analysis(payload)
+                self._send_json(HTTPStatus.ACCEPTED if started else HTTPStatus.CONFLICT, res)
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {route}"})
